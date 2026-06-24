@@ -1,0 +1,1740 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Pawn Mort et Mat</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#f5e9d0">
+
+<script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+<style>
+body {
+ margin:0;
+ background:#f5e9d0;
+}
+</style>
+</head>
+
+<body>
+<div id="root"></div>
+
+<script type="text/babel">
+
+// ── CONSTANTS ──────────────────────────────────────────────────────────────
+const NAMES = { K:'Roi', Q:'Reine', R:'Tour', B:'Fou', N:'Chevalier', P:'Pion' };
+const RED_SYM  = { K:'♚', Q:'♛', R:'♜', B:'♝', N:'♞', P:'♟' };
+const WHT_SYM  = { K:'♔', Q:'♕', R:'♖', B:'♗', N:'♘', P:'♙' };
+const COLS = ['a','b','c','d','e','f','g','h'];
+const SPKR = { K:'Le Roi', Q:'La Reine', R:'La Tour', B:'Le Fou', N:'Le Chevalier' };
+const SPKR_COL = { K:'#c8a020', Q:'#c060c0', N:'#4090e0', R:'#508050', B:'#d08020' };
+
+// ── LEVEL CONFIGS ──────────────────────────────────────────────────────────
+const LEVELS = {
+  1: {
+    name: "L'Éveil",
+    subtitle: "Apprends les règles",
+    icon: '♟',
+    desc: "Tue le Roi rouge. Reste discrète. C'est tout.",
+    color: '#8a9a70',
+    nemesisTurn: 4,
+    gaugeSpeed: 180,
+    suspMult: 1,
+    objective: 'kill_king',
+  },
+  2: {
+    name: "Les Trois Actes",
+    subtitle: "Trois objectifs en séquence",
+    icon: '🎭',
+    desc: "Dépasse les pions, atteins le centre, puis tue le Roi. La Némésis s'intensifie à chaque acte.",
+    color: '#8a7a50',
+    nemesisTurn: 3,
+    gaugeSpeed: 160,
+    suspMult: 1.2,
+    objective: 'acts',
+    acts: [
+      { id:1, label:"Acte I — Passer la ligne", desc:"Dépasse la rangée 4 (milieu du plateau)", check:(pPos)=>pPos.r<=3 },
+      { id:2, label:"Acte II — Atteindre le centre", desc:"Occupe une case du centre (D4-E5)", check:(pPos)=>pPos.r>=2&&pPos.r<=5&&pPos.c>=2&&pPos.c<=5 },
+      { id:3, label:"Acte III — Éliminer le Roi", desc:"Capture le Roi Rouge", check:()=>false },
+    ],
+  },
+  3: {
+    name: "Les Fragments",
+    subtitle: "Retrouve ta mémoire",
+    icon: '🔮',
+    desc: "4 fragments de ta mémoire sont cachés sur le plateau. Collectes-en 2 avant de pouvoir tuer le Roi.",
+    color: '#6a7a9a',
+    nemesisTurn: 3,
+    gaugeSpeed: 150,
+    suspMult: 1.3,
+    objective: 'fragments',
+    fragmentCount: 4,
+    fragmentsNeeded: 2,
+    fragmentPositions: [{r:3,c:0},{r:3,c:7},{r:4,c:2},{r:4,c:6}],
+  },
+  4: {
+    name: "Le Territoire Surveillé",
+    subtitle: "Zones de danger",
+    icon: '👁️',
+    desc: "Des cases sont sous surveillance. Les traverser coûte +20 suspicion. Le Roi est protégé par 2 gardes.",
+    color: '#9a6a50',
+    nemesisTurn: 2,
+    gaugeSpeed: 140,
+    suspMult: 1.4,
+    objective: 'guarded_king',
+    surveilledCount: 6,
+    guardPositions: [{r:1,c:3},{r:1,c:4}],
+  },
+  5: {
+    name: "La Traque Finale",
+    subtitle: "Tout à la fois",
+    icon: '👑',
+    desc: "Fragments, cases surveillées, gardes, Roi qui fuit et Némésis dès le tour 1. Bonne chance.",
+    color: '#8a4040',
+    nemesisTurn: 1,
+    gaugeSpeed: 120,
+    suspMult: 1.6,
+    objective: 'all',
+    surveilledCount: 8,
+    fragmentCount: 4,
+    fragmentsNeeded: 3,
+    fragmentPositions: [{r:3,c:0},{r:3,c:7},{r:4,c:4},{r:5,c:7}],
+    guardPositions: [{r:1,c:3},{r:1,c:4}],
+    kingFlees: true,
+  },
+};
+
+// ── PIECES ─────────────────────────────────────────────────────────────────
+const PIECES_INFO = {
+  P: { label:'Pion',      sym:'♙', pos:{r:5,c:4}, desc:'Discret. Peut devenir Reine.', suspBonus:0, col:'#b0a870' },
+  N: { label:'Chevalier', sym:'♘', pos:{r:5,c:6}, desc:'Saute par-dessus les pièces. +susp hors-tour.', suspBonus:5, col:'#70a0d0' },
+  B: { label:'Fou',       sym:'♗', pos:{r:4,c:1}, desc:'Rapide en diagonale. Déjà avancé.', suspBonus:3, col:'#d09040' },
+};
+
+// ── STORIES ────────────────────────────────────────────────────────────────
+const STORIES = {
+  P: {
+    death:"Tu t'en souviens maintenant. L'accident. La route mouillée. Et puis… rien.",
+    wake:"Tu ouvres les yeux sur du marbre froid. Tu es un Pion. Le plus humble. Le plus ignoré. Personne ne te verra venir.",
+    win_stealthy:"Tu as traversé l'échiquier comme un fantôme. Mourir n'était qu'un début.",
+    win_spotted:"Elle t'avait dans le collimateur. Mais quand son Roi est tombé, elle n'a pas compris ce qui venait de se passer.",
+    lose:"Elle t'a vue. Un mouvement de trop. Et l'échiquier t'a reprise dans son silence.",
+  },
+  N: {
+    death:"Un vertige soudain. Le sol qui disparaît. Et une chute sans fin vers le noir.",
+    wake:"Le choc du marbre sous tes sabots imaginaires te réveille d'un coup. Tu es un Chevalier — fait pour bondir et surprendre.",
+    win_stealthy:"Personne ne saute comme toi. Et personne n'a vu où tu allais. Victoire.",
+    win_spotted:"Elle a hurlé en voyant ton saut final. Trop tard. Le Roi rouge a chuté.",
+    lose:"Un Chevalier qui saute attire les regards. Et les regards ont fini par t'avoir.",
+  },
+  B: {
+    death:"Une douleur fulgurante. La lumière. Puis une lumière différente — celle d'un plateau de marbre.",
+    wake:"Tu es un Fou. Tu te déplaces en diagonale, vite, loin. Tu vois tout l'échiquier. Mais il te voit aussi.",
+    win_stealthy:"Tes diagonales ont tout traversé sans que personne ne comprenne le schéma.",
+    win_spotted:"Elle savait que tu n'étais pas normal. Mais elle n'a pas pu t'arrêter.",
+    lose:"Un Fou se déplace vite. Trop vite. Elle a simplement suivi ta trajectoire.",
+  },
+};
+
+const LEVEL_STORIES = {
+  1: { intro:["Tu te réveilles sur l'échiquier.", "Une seule règle : tue le Roi rouge.", "Ne te fais pas remarquer."] },
+  2: { intro:["Le plateau est divisé en trois zones.", "Passe la ligne, atteins le centre, puis frappe.", "La Némésis s'intensifie à chaque étape."] },
+  3: { intro:["Quatre fragments de ta mémoire sont cachés ici.", "Deux suffisent pour que le Roi devienne vulnérable.", "Ils brillent faiblement. Cherche-les."] },
+  4: { intro:["Le plateau est sous surveillance.", "Certaines colonnes sont piégées.", "Le Roi est gardé. Ses gardes ne bougent pas."] },
+  5: { intro:["Tout à la fois.", "Fragments, gardes, zones surveillées.", "Et le Roi qui fuira si tu t'approches trop vite.", "Bonne chance."] },
+};
+
+// ── AUDIO ──────────────────────────────────────────────────────────────────
+let _audioCtx = null;
+function getAudioCtx() {
+  if(!_audioCtx) {
+    try { _audioCtx = new (window.AudioContext||window.webkitAudioContext)(); } catch(e){ return null; }
+  }
+  // Mobile browsers suspend AudioContext until a user gesture — resume it
+  if(_audioCtx.state === 'suspended') { try{ _audioCtx.resume(); }catch(e){} }
+  return _audioCtx;
+}
+
+function createAudio() {
+  function play(freq,type='sine',dur=0.15,vol=0.18,delay=0){
+    const ctx=getAudioCtx(); if(!ctx) return;
+    try{
+      const o=ctx.createOscillator(),g=ctx.createGain();
+      o.connect(g);g.connect(ctx.destination);
+      o.type=type;o.frequency.value=freq;
+      const t=ctx.currentTime+delay;
+      g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(vol,t+0.02);
+      g.gain.exponentialRampToValueAtTime(0.001,t+dur);
+      o.start(t);o.stop(t+dur+0.05);
+    }catch(e){}
+  }
+  return {
+    move:    ()=>play(440,'sine',.1,.12),
+    capture: ()=>{ play(220,'sawtooth',.2,.18); play(180,'sawtooth',.25,.12,.05); },
+    suspect: ()=>{ play(300,'triangle',.3,.1); play(260,'triangle',.35,.08,.1); },
+    alarm:   ()=>{ play(200,'sawtooth',.15,.2); play(160,'sawtooth',.2,.15,.08); play(140,'sawtooth',.25,.1,.18); },
+    promote: ()=>[523,659,784,1047].forEach((f,i)=>play(f,'sine',.3,.2,i*.1)),
+    win:     ()=>[523,659,784,659,784,1047].forEach((f,i)=>play(f,'sine',.35,.2,i*.12)),
+    lose:    ()=>[330,294,262,220].forEach((f,i)=>play(f,'triangle',.4,.18,i*.15)),
+    combat:  ()=>{ play(150,'sawtooth',.08,.25); play(120,'sawtooth',.12,.2,.04); },
+    step:    ()=>play(880,'sine',.06,.08),
+    fragment:()=>[660,880,1100].forEach((f,i)=>play(f,'sine',.25,.15,i*.08)),
+    levelup: ()=>[392,494,587,784].forEach((f,i)=>play(f,'sine',.4,.22,i*.14)),
+    click:   ()=>play(600,'sine',.05,.08),
+  };
+}
+
+// ── TUTORIAL STEPS ─────────────────────────────────────────────────────────
+const TUTORIAL_STEPS = [
+  { msg:"Bienvenue sur l'échiquier. Tu es le Pion ★ doré.", highlight:null, action:'tap' },
+  { msg:"Clique sur TOI (case dorée) pour voir où tu peux aller.", highlight:'player', action:'select' },
+  { msg:"Les points verts = mouvements normaux (0 suspicion). Avance d'une case.", highlight:'moves', action:'move_normal' },
+  { msg:"La JAUGE ALLIÉE à gauche. Si elle se vide avant que tu bouges, tu joues hors-tour. C'est suspect !", highlight:'gauge', action:'tap' },
+  { msg:"La SUSPICION à droite. Elle monte si tu bouges bizarrement. Dépasse 70% → tu es ciblée.", highlight:'suspicion', action:'tap' },
+  { msg:"La joueuse rouge te surveille. Si elle te repère, elle envoie une NÉMÉSIS te traquer.", highlight:null, action:'tap' },
+  { msg:"Tes alliés peuvent te parler. Le ♗ Fou suggère une case. La ♖ Tour peut te couvrir 2 tours.", highlight:null, action:'tap' },
+  { msg:"Si tu atteins la rangée rouge en tant que Pion → tu deviens REINE !", highlight:null, action:'tap' },
+  { msg:"Tu es prête. Bonne chance sur l'échiquier.", highlight:null, action:'done' },
+];
+
+// ── LEVEL 5 FINAL ENDING ───────────────────────────────────────────────────
+const FINAL_ENDINGS = {
+  P: [
+    "Le Roi rouge tombe. L'échiquier tremble.",
+    "La joueuse rouge regarde la case vide. Elle ne comprend pas.",
+    "Un Pion… a gagné la partie. Seul. Sans qu'on le voie venir.",
+    "Tu te souviens de tout maintenant. La route. L'accident. Et ce que tu étais.",
+    "Tu n'es plus un Pion. Tu n'as peut-être jamais été que ça.",
+    "L'échiquier disparaît. Et toi avec lui.",
+    "Fin.",
+  ],
+  N: [
+    "Le Roi rouge tombe d'un saut que personne n'avait anticipé.",
+    "La joueuse rouge regarde le Cavalier. Il ne devrait pas être là.",
+    "Un bond. C'est tout ce qu'il a fallu.",
+    "Tu te souviens du vertige avant la chute. Et de ce qui t'attendait.",
+    "L'échiquier s'efface. Le Cavalier disparaît entre deux cases.",
+    "Fin.",
+  ],
+  B: [
+    "Le Roi rouge tombe sur une diagonale qu'il n'avait pas vue.",
+    "La joueuse rouge fixe le Fou. Impossible. Ces cases ne se touchent pas.",
+    "Mais tu as toujours vu ce que les autres ne voyaient pas.",
+    "Tu te souviens de la lumière. Et de ce qu'elle cachait.",
+    "L'échiquier se ferme comme un livre. Le Fou n'est plus là.",
+    "Fin.",
+  ],
+};
+
+
+// ── BOARD HELPERS ──────────────────────────────────────────────────────────
+function initBoard(levelId=1) {
+  const b = Array(8).fill(null).map(()=>Array(8).fill(null));
+
+  // ── ROUGE (rows 0-4) ──────────────────────────────────────────
+  // Back rank — some pieces already developed (gaps)
+  b[0][0]={type:'R',color:'red'};
+  b[0][4]={type:'K',color:'red'};
+  b[0][7]={type:'R',color:'red'};
+  b[0][2]={type:'B',color:'red'};
+  b[0][6]={type:'N',color:'red'};
+  // Queen already moved forward
+  b[1][3]={type:'Q',color:'red'};
+  // Knights developed
+  b[2][1]={type:'N',color:'red'};
+  // Pawns — scattered mid-game style
+  b[1][0]={type:'P',color:'red'};
+  b[1][6]={type:'P',color:'red'};
+  b[1][7]={type:'P',color:'red'};
+  b[2][2]={type:'P',color:'red'};
+  b[2][4]={type:'P',color:'red'};
+  b[3][5]={type:'P',color:'red'};
+  b[3][1]={type:'P',color:'red'};
+
+  // ── BLANC (rows 4-7) ─────────────────────────────────────────
+  // Back rank — partially developed
+  b[7][0]={type:'R',color:'white'};
+  b[7][4]={type:'K',color:'white'};
+  b[7][7]={type:'R',color:'white'};
+  b[7][5]={type:'B',color:'white'};
+  b[7][6]={type:'N',color:'white'};
+  b[7][2]={type:'B',color:'white'};
+  // Queen developed
+  b[6][3]={type:'Q',color:'white'};
+  // Knight out
+  b[5][2]={type:'N',color:'white'};
+  // Pawns — scattered
+  b[6][0]={type:'P',color:'white'};
+  b[6][1]={type:'P',color:'white'};
+  b[6][6]={type:'P',color:'white'};
+  b[6][7]={type:'P',color:'white'};
+  b[5][4]={type:'P',color:'white'};
+  b[4][3]={type:'P',color:'white'};
+  b[4][5]={type:'P',color:'white'};
+
+  const lvl=LEVELS[levelId];
+  if(lvl.guardPositions){
+    for(const gp of lvl.guardPositions)
+      b[gp.r][gp.c]={type:'R',color:'red',isGuard:true};
+  }
+  return b;
+}
+
+function getPlayerMoves(r,c,piece,board,firstMove){
+  const moves=[];
+  if(piece==='P'){
+    if(r>0&&!board[r-1][c]) moves.push({r:r-1,c,susp:0,kind:'normal'});
+    if(firstMove&&r>1&&!board[r-1][c]&&!board[r-2][c]) moves.push({r:r-2,c,susp:0,kind:'normal'});
+    if(r>0&&c>0&&board[r-1][c-1]?.color==='red') moves.push({r:r-1,c:c-1,susp:15,kind:'capture'});
+    if(r>0&&c<7&&board[r-1][c+1]?.color==='red') moves.push({r:r-1,c:c+1,susp:15,kind:'capture'});
+    if(c>0&&board[r][c-1]?.color!=='white') moves.push({r,c:c-1,susp:22,kind:'sneak'});
+    if(c<7&&board[r][c+1]?.color!=='white') moves.push({r,c:c+1,susp:22,kind:'sneak'});
+    if(r<7&&board[r+1]?.[c]?.color!=='white') moves.push({r:r+1,c,susp:28,kind:'retreat'});
+  } else if(piece==='N'){
+    for(const[dr,dc] of [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]]){
+      const nr=r+dr,nc=c+dc;
+      if(nr>=0&&nr<8&&nc>=0&&nc<8){
+        const cell=board[nr][nc];
+        if(!cell) moves.push({r:nr,c:nc,susp:8,kind:'normal'});
+        else if(cell.color==='red') moves.push({r:nr,c:nc,susp:20,kind:'capture'});
+      }
+    }
+  } else if(piece==='B'){
+    for(const[dr,dc] of [[-1,-1],[-1,1],[1,-1],[1,1]]){
+      let nr=r+dr,nc=c+dc;
+      while(nr>=0&&nr<8&&nc>=0&&nc<8){
+        const cell=board[nr][nc];
+        if(!cell) moves.push({r:nr,c:nc,susp:8,kind:'normal'});
+        else if(cell.color==='red'){ moves.push({r:nr,c:nc,susp:20,kind:'capture'}); break; }
+        else break;
+        nr+=dr;nc+=dc;
+      }
+    }
+  } else {
+    for(const[dr,dc] of [[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[-1,1],[1,-1],[1,1]]){
+      let nr=r+dr,nc=c+dc;
+      while(nr>=0&&nr<8&&nc>=0&&nc<8){
+        const cell=board[nr][nc];
+        if(!cell) moves.push({r:nr,c:nc,susp:8,kind:'queen'});
+        else if(cell.color==='red'){ moves.push({r:nr,c:nc,susp:20,kind:'capture'}); break; }
+        else break;
+        nr+=dr;nc+=dc;
+      }
+    }
+  }
+  return moves;
+}
+
+// Score a move for an ally piece — higher = better
+function scoreAllyMove(from, to, type, board) {
+  let score = 0;
+  const target = board[to.r][to.c];
+
+  // NEVER capture the red King — that's the player's role
+  if(target?.type === 'K' && target?.color === 'red') return -9999;
+
+  // Forward progress (toward row 0 = red side)
+  const rowGain = from.r - to.r;
+  score += rowGain * 8;
+
+  // Captures of non-King red pieces are good but not overwhelming
+  if(target?.color === 'red' && target?.type !== 'K') score += 20;
+
+  // Penalty for moving backward
+  if(rowGain < 0) score -= 30;
+
+  // Penalty for pure lateral moves (no progress)
+  if(rowGain === 0 && !target) score -= 8;
+
+  // Prefer central columns slightly
+  const centerDist = Math.abs(to.c - 3.5);
+  score -= centerDist * 0.8;
+
+  // Don't advance too far alone — pieces past row 2 slow down
+  if(to.r < 2) score -= 15;
+
+  // Small random jitter for variety
+  score += Math.random() * 3;
+
+  return score;
+}
+
+function getAllyMoves(r, c, type, board) {
+  const moves = [];
+  if(type === 'P') {
+    if(r > 0 && !board[r-1][c]) moves.push({r:r-1, c});
+    if(r > 0 && c > 0 && board[r-1][c-1]?.color === 'red') moves.push({r:r-1, c:c-1});
+    if(r > 0 && c < 7 && board[r-1][c+1]?.color === 'red') moves.push({r:r-1, c:c+1});
+  } else if(type === 'N') {
+    for(const [dr,dc] of [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]]){
+      const nr=r+dr, nc=c+dc;
+      if(nr>=0&&nr<8&&nc>=0&&nc<8&&board[nr][nc]?.color!=='white')
+        moves.push({r:nr, c:nc});
+    }
+  } else if(type === 'B') {
+    for(const [dr,dc] of [[-1,-1],[-1,1],[1,-1],[1,1]]){
+      let nr=r+dr, nc=c+dc;
+      while(nr>=0&&nr<8&&nc>=0&&nc<8){
+        if(board[nr][nc]?.color==='white') break;
+        moves.push({r:nr, c:nc});
+        if(board[nr][nc]?.color==='red') break;
+        nr+=dr; nc+=dc;
+      }
+    }
+  } else if(type === 'R') {
+    for(const [dr,dc] of [[-1,0],[1,0],[0,-1],[0,1]]){
+      let nr=r+dr, nc=c+dc;
+      while(nr>=0&&nr<8&&nc>=0&&nc<8){
+        if(board[nr][nc]?.color==='white') break;
+        moves.push({r:nr, c:nc});
+        if(board[nr][nc]?.color==='red') break;
+        nr+=dr; nc+=dc;
+      }
+    }
+  } else if(type === 'Q') {
+    for(const [dr,dc] of [[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[-1,1],[1,-1],[1,1]]){
+      let nr=r+dr, nc=c+dc;
+      while(nr>=0&&nr<8&&nc>=0&&nc<8){
+        if(board[nr][nc]?.color==='white') break;
+        moves.push({r:nr, c:nc});
+        if(board[nr][nc]?.color==='red') break;
+        nr+=dr; nc+=dc;
+      }
+    }
+  }
+  return moves.filter(m => !(m.r===r&&m.c===c));
+}
+
+function doWhiteAllyMove(board, pPos) {
+  const nb = board.map(r=>[...r]);
+  const pieces = [];
+  for(let r=0;r<8;r++) for(let c=0;c<8;c++){
+    const p=nb[r][c];
+    if(p?.color==='white'&&!p?.isPlayer&&p?.type!=='K')
+      pieces.push({r, c, type:p.type});
+  }
+
+  let bestMove=null, bestScore=-Infinity, bestPiece=null;
+
+  for(const p of pieces){
+    const moves = getAllyMoves(p.r, p.c, p.type, nb)
+      .filter(m => !nb[m.r][m.c]?.isPlayer);
+
+    for(const mv of moves){
+      const s = scoreAllyMove({r:p.r,c:p.c}, mv, p.type, nb);
+      if(s > bestScore){ bestScore=s; bestMove=mv; bestPiece=p; }
+    }
+  }
+
+  // Only move if score is positive (piece has something useful to do)
+  if(bestMove && bestPiece && bestScore > -100){
+    const piece = {...nb[bestPiece.r][bestPiece.c]};
+    nb[bestPiece.r][bestPiece.c] = null;
+    nb[bestMove.r][bestMove.c] = piece;
+    return {board:nb, moved:true, from:{r:bestPiece.r,c:bestPiece.c}, to:bestMove, pieceType:bestPiece.type};
+  }
+  return {board:nb, moved:false};
+}
+
+function moveToward(board, from, target, type='N') {
+  // Each piece type uses its real chess moves, picks the one closest to target
+  let candidates = [];
+
+  if(type === 'N') {
+    // Knight: true L-shape jumps
+    for(const [dr,dc] of [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]]){
+      const nr=from.r+dr, nc=from.c+dc;
+      if(nr>=0&&nr<8&&nc>=0&&nc<8) candidates.push({r:nr,c:nc});
+    }
+  } else if(type === 'B') {
+    // Bishop: diagonal slides, pick best square on each diagonal
+    for(const [dr,dc] of [[-1,-1],[-1,1],[1,-1],[1,1]]){
+      let nr=from.r+dr, nc=from.c+dc;
+      while(nr>=0&&nr<8&&nc>=0&&nc<8){
+        const cell=board[nr][nc];
+        candidates.push({r:nr,c:nc});
+        if(cell) break; // blocked
+        nr+=dr; nc+=dc;
+      }
+    }
+  } else if(type === 'R') {
+    // Rook: straight slides
+    for(const [dr,dc] of [[-1,0],[1,0],[0,-1],[0,1]]){
+      let nr=from.r+dr, nc=from.c+dc;
+      while(nr>=0&&nr<8&&nc>=0&&nc<8){
+        const cell=board[nr][nc];
+        candidates.push({r:nr,c:nc});
+        if(cell) break;
+        nr+=dr; nc+=dc;
+      }
+    }
+  } else if(type === 'Q') {
+    // Queen: all 8 directions
+    for(const [dr,dc] of [[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[-1,1],[1,-1],[1,1]]){
+      let nr=from.r+dr, nc=from.c+dc;
+      while(nr>=0&&nr<8&&nc>=0&&nc<8){
+        const cell=board[nr][nc];
+        candidates.push({r:nr,c:nc});
+        if(cell) break;
+        nr+=dr; nc+=dc;
+      }
+    }
+  } else {
+    // Fallback: king-style one step
+    for(const [dr,dc] of [[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[-1,1],[1,-1],[1,1]]){
+      const nr=from.r+dr, nc=from.c+dc;
+      if(nr>=0&&nr<8&&nc>=0&&nc<8) candidates.push({r:nr,c:nc});
+    }
+  }
+
+  // Filter: can't land on red pieces
+  candidates = candidates.filter(c => board[c.r][c.c]?.color !== 'red');
+
+  // Pick the square that gets closest to the target
+  candidates.sort((a,b) =>
+    (Math.abs(a.r-target.r)+Math.abs(a.c-target.c)) -
+    (Math.abs(b.r-target.r)+Math.abs(b.c-target.c))
+  );
+
+  return candidates[0] || null;
+}
+
+function doRedMove(board,pPos,susp,targeted,turn,nemesis,setNemesis,levelId){
+  const nb=board.map(r=>[...r]);
+  const lvl=LEVELS[levelId];
+  let redList=[];
+  for(let r=0;r<8;r++) for(let c=0;c<8;c++)
+    if(nb[r][c]?.color==='red') redList.push({r,c,...nb[r][c]});
+
+  let movedFrom=null,movedTo=null,movedType=null;
+  let newNemesis=nemesis;
+
+  // Designate nemesis
+  if(turn>=lvl.nemesisTurn&&!nemesis){
+    const priority=['N','B','R','Q'];
+    let found=null;
+    for(const t of priority){ found=redList.find(p=>p.type===t&&!p.isGuard); if(found) break; }
+    if(!found) found=redList.find(p=>p.type==='P');
+    if(found){
+      newNemesis={r:found.r,c:found.c,type:found.type};
+      setNemesis(newNemesis); // setNemesis = setNemesisSynced, updates ref too
+    }
+  }
+
+  // Verify nemesis is still on board at its tracked position
+  if(newNemesis){
+    const cellAtPos=nb[newNemesis.r]?.[newNemesis.c];
+    const stillThere=cellAtPos?.color==='red'&&cellAtPos?.type===newNemesis.type;
+    if(!stillThere){
+      // Search board for a piece of the same type first
+      const sameType=redList.find(p=>p.type===newNemesis.type&&!p.isGuard);
+      if(sameType){
+        newNemesis={r:sameType.r,c:sameType.c,type:sameType.type};
+        setNemesis(newNemesis);
+      } else {
+        // Pick any strong piece as replacement
+        const fallback=redList.find(p=>!p.isGuard&&(p.type==='N'||p.type==='B'||p.type==='R'||p.type==='Q'));
+        if(fallback){newNemesis={r:fallback.r,c:fallback.c,type:fallback.type};setNemesis(newNemesis);}
+        else{newNemesis=null;setNemesis(null);}
+      }
+    }
+  }
+  // Move nemesis toward player using its real piece rules
+  if(newNemesis){
+      const dist=Math.abs(newNemesis.r-pPos.r)+Math.abs(newNemesis.c-pPos.c);
+      if(dist<=1&&!(newNemesis.r===pPos.r&&newNemesis.c===pPos.c))
+        return{board:nb,attack:newNemesis,movedFrom:null,movedTo:null,movedType:null,newNemesis};
+      const step=moveToward(nb,newNemesis,pPos,newNemesis.type);
+      if(step){
+        if(step.r===pPos.r&&step.c===pPos.c)
+          return{board:nb,attack:newNemesis,movedFrom:null,movedTo:null,movedType:null,newNemesis};
+        nb[newNemesis.r][newNemesis.c]=null;
+        nb[step.r][step.c]={type:newNemesis.type,color:'red',isNemesis:true};
+        movedFrom={r:newNemesis.r,c:newNemesis.c};movedTo=step;movedType=newNemesis.type;
+        newNemesis={r:step.r,c:step.c,type:newNemesis.type};
+        setNemesis(newNemesis);
+      }
+  }
+
+  // King flees (level 5) when player crosses row 4
+  if(lvl.kingFlees&&pPos.r<=3){
+    for(let r=0;r<8;r++) for(let c=0;c<8;c++){
+      if(nb[r][c]?.color==='red'&&nb[r][c]?.type==='K'){
+        const step=moveToward(nb,{r,c},{r:0,c:3});
+        if(step&&!nb[step.r][step.c]){
+          nb[r][c]=null;nb[step.r][step.c]={type:'K',color:'red'};
+          if(!movedFrom){movedFrom={r,c};movedTo=step;movedType='K';}
+        }
+        break;
+      }
+    }
+  }
+
+  // Targeted: nearest piece attacks
+  if(targeted||susp>=70){
+    const freshList=[];
+    for(let r=0;r<8;r++) for(let c=0;c<8;c++)
+      if(nb[r][c]?.color==='red') freshList.push({r,c,...nb[r][c]});
+    freshList.sort((a,b)=>(Math.abs(a.r-pPos.r)+Math.abs(a.c-pPos.c))-(Math.abs(b.r-pPos.r)+Math.abs(b.c-pPos.c)));
+    for(const rp of freshList)
+      if(Math.abs(rp.r-pPos.r)<=1&&Math.abs(rp.c-pPos.c)<=1&&!(rp.r===pPos.r&&rp.c===pPos.c))
+        return{board:nb,attack:rp,movedFrom,movedTo,movedType,newNemesis};
+  }
+
+  // Regular pawn moves
+  const movesCount=turn>10?2:1;
+  const freshList=[];
+  for(let r=0;r<8;r++) for(let c=0;c<8;c++)
+    if(nb[r][c]?.color==='red') freshList.push({r,c,...nb[r][c]});
+  const pawns=freshList.filter(p=>p.type==='P'&&p.r<7&&!p.isGuard).sort(()=>Math.random()-.5);
+  let moved=0;
+  for(const pawn of pawns){
+    if(moved>=movesCount) break;
+    const nr=pawn.r+1;
+    if(nr<8){
+      if(nr===pPos.r&&pawn.c===pPos.c) return{board:nb,attack:pawn,movedFrom,movedTo,movedType,newNemesis};
+      if(!nb[nr][pawn.c]){
+        nb[pawn.r][pawn.c]=null;nb[nr][pawn.c]={type:'P',color:'red'};
+        if(!movedFrom){movedFrom={r:pawn.r,c:pawn.c};movedTo={r:nr,c:pawn.c};movedType='P';}
+        moved++;
+      }
+    }
+  }
+  return{board:nb,attack:null,movedFrom,movedTo,movedType,newNemesis};
+}
+
+function redKingAlive(b){
+  for(let r=0;r<8;r++) for(let c=0;c<8;c++)
+    if(b[r][c]?.color==='red'&&b[r][c]?.type==='K') return true;
+  return false;
+}
+
+function defendChance(susp){
+  if(susp<30) return 0.88;
+  if(susp<50) return 0.72;
+  if(susp<70) return 0.55;
+  return 0.38;
+}
+
+// ── NARRATIVE ──────────────────────────────────────────────────────────────
+const RED_CALM = ["Un beau plateau ce soir…","Mes pièces avancent bien.","Tout est sous contrôle.","Je vais gagner."];
+const RED_SUSP = (p)=>[`Attends… ce ${p} a bougé tout seul ?`,`Ce ${p}… il est bizarre.`,`Je ne me souviens pas de ce mouvement.`,`Quelque chose cloche.`];
+const RED_ALARM = (p)=>[`C'est ce ${p} ! Il bouge seul !`,`IMPOSSIBLE. Éliminez ce ${p} !`,`Ce ${p} est une anomalie — détruisez-le !`];
+
+function getRedReaction(susp,targeted,label='pion'){
+  const p=label.toLowerCase();
+  if(targeted||susp>=70){ const l=RED_ALARM(p); return{text:l[Math.floor(Math.random()*l.length)],level:'alarmed'}; }
+  if(susp>=35){ const l=RED_SUSP(p); return{text:l[Math.floor(Math.random()*l.length)],level:'suspicious'}; }
+  if(Math.random()<0.4) return{text:RED_CALM[Math.floor(Math.random()*RED_CALM.length)],level:'calm'};
+  return null;
+}
+
+const ALLY_COMMENTS = {
+  first_turn:{ K:["Sois prudente. Ne te fais pas remarquer.","Avance seulement si c'est nécessaire."], Q:["Reste dans l'ombre. Pour l'instant.","Fais ce qu'une pièce normale ferait."], N:["Bienvenue ! On va s'amuser !","Prête pour l'aventure ?"], R:["Observe d'abord. Agis ensuite.","Position. Stratégie. Patience."], B:["L'échiquier est un système. Apprends-le.","Chaque case a un angle. Trouve le tien."] },
+  player_captures:{ K:["Bien. Mais reste discrète.","Une pièce de moins pour eux."], Q:["Excellente prise.","Continue comme ça."], N:["OUI ! C'est ça !","Encore ! Encore !"], R:["Solide. Comme un mur.","Bonne élimination."], B:["La diagonale était parfaite.","Géométriquement irréprochable."] },
+  suspicion_rising:{ K:["Elle te regarde. Arrête de bouger.","Tu attires l'attention."], Q:["Cette joueuse n'est pas stupide. Prudence.","Un mouvement de trop et c'est fini."], N:["Elle te fixe. Moins de sauts !","Tu es trop visible !"], R:["Fais-toi oublier.","Reste derrière moi."], B:["Change de diagonale. Vite.","Elle calcule ta trajectoire."] },
+  targeted:{ K:["Elle sait. Chaque mouvement compte.","Survie uniquement."], Q:["ALERTE. Elle t'a dans le viseur.","Ne sois pas héroïque."], N:["Elle nous a repérés !! Fonce ou cache-toi !!","Combat ou fuite !"], R:["Fortifie ta position.","Bouge le moins possible."], B:["La seule sortie est en diagonale.","Tout est compromis."] },
+  fragment_collected:{ K:["Un fragment récupéré. Continue.","Ta mémoire revient."], Q:["Tu te souviens de quelque chose.","Un fragment de plus."], N:["Oh ! Tu as trouvé quelque chose !","C'est ça ! Cherche les autres !"], R:["Fragment sécurisé.","Objectif partiel atteint."], B:["La mémoire est un fragment de lumière.","Un de récupéré."] },
+  act_complete:{ K:["Étape franchie. La prochaine sera plus dure.","Continue. Ne relâche pas."], Q:["Acte suivant. La Némésis s'intensifie.","Tu t'en sors bien. Pour l'instant."], N:["YEAH ! Acte suivant ! C'est parti !","On avance ! Acte suivant !"], R:["Objectif atteint. Prépare le suivant.","Phase complète."], B:["Une étape de plus dans le schéma.","Continue la progression."] },
+};
+
+const lastUsedLine={};
+function getComment(cat,type){
+  const lines=ALLY_COMMENTS[cat]?.[type]||ALLY_COMMENTS[cat]?.K||[];
+  if(!lines.length) return null;
+  if(lines.length===1) return lines[0];
+  const key=`${cat}_${type}`;
+  let idx; do{idx=Math.floor(Math.random()*lines.length);}while(idx===lastUsedLine[key]&&lines.length>1);
+  lastUsedLine[key]=idx;
+  return lines[idx];
+}
+
+// ── APP ────────────────────────────────────────────────────────────────────
+// ── STORAGE HELPERS ────────────────────────────────────────────────────────
+function loadProfile() {
+  try { return JSON.parse(localStorage.getItem('pawn_profile')||'{}'); } catch { return {}; }
+}
+function saveProfile(p) {
+  try { localStorage.setItem('pawn_profile',JSON.stringify(p)); } catch {}
+}
+function loadScores() {
+  try { return JSON.parse(localStorage.getItem('pawn_scores')||'{}'); } catch { return {}; }
+}
+function saveScore(level, entry) {
+  try {
+    const scores = loadScores();
+    if(!scores[level]) scores[level]=[];
+    scores[level].push(entry);
+    // Keep top 3 by stars desc, then turns asc
+    scores[level].sort((a,b)=>b.stars-a.stars||a.turns-b.turns);
+    scores[level]=scores[level].slice(0,3);
+    localStorage.setItem('pawn_scores',JSON.stringify(scores));
+  } catch {}
+}
+
+export default function App() {
+  // Meta
+  const [phase,setPhase]           = useState('splash');
+  const [level,setLevel]           = useState(1);
+  const [unlockedLevels,setUnlocked] = useState(()=>{
+    try{ return JSON.parse(localStorage.getItem('pawn_unlocked')||'[1]'); }catch{ return [1]; }
+  });
+  const [profile,setProfile]       = useState(()=>loadProfile());
+  const [scores,setScores]         = useState(()=>loadScores());
+  const [screen,setScreen]         = useState('splash');
+  const [tutStep,setTutStep]       = useState(0);
+  const [showTutorial,setShowTutorial] = useState(false); // splash | profile | scores | level_select
+
+  // Board
+  const [board,setBoard]           = useState(null);
+  const [pPos,setPPos]             = useState({r:6,c:3});
+  const [pPiece,setPPiece]         = useState('P');
+  const [chosenPiece,setChosenPiece] = useState('P');
+  const [selected,setSelected]     = useState(false);
+  const [validMoves,setValidMoves] = useState([]);
+  const [firstMove,setFirstMove]   = useState(true);
+  const [turn,setTurn]             = useState(1);
+
+  // Suspicion
+  const [suspicion,setSuspicion]   = useState(0);
+  const [targeted,setTargeted]     = useState(false);
+  const [nemesis,setNemesis]       = useState(null);
+  const [invisTurns,setInvisTurns] = useState(0);
+  const [knightUsed,setKnightUsed] = useState(false);
+
+  // Gauge
+  const [gauge,setGauge]           = useState(100);
+
+  // UI
+  const [log,setLog]               = useState([]);
+  const [animCells,setAnimCells]   = useState([]);
+  const [dialogue,setDialogue]     = useState(null);
+  const [suggestedMove,setSuggested] = useState(null);
+  const [redReaction,setRedReaction] = useState(null);
+  const [narrativeToast,setToast]  = useState(null);
+  const [combat,setCombat]         = useState(null);
+  const [captures,setCaptures]     = useState(0);
+
+  // Cinematic
+  const [cinematic,setCinematic]   = useState(null);
+  const [cinLine,setCinLine]       = useState(0);
+  const cinematicRef               = useRef(null);
+
+  // Level-specific
+  const [act,setAct]               = useState(1);
+  const [fragments,setFragments]   = useState([]);
+  const [fragPositions,setFragPositions] = useState([]);
+  const [kingVulnerable,setKingVulnerable] = useState(false);
+  const [surveilledCells,setSurveilled] = useState([]); // random per game
+
+  // Generate N random surveillance cells in rows 2-5, all different rows AND columns
+  function generateSurveilled(count, forbidden=[]) {
+    const cells = [];
+    const usedCols = new Set();
+    const usedRows = new Set();
+    const forbidSet = new Set(forbidden.map(f=>`${f.r},${f.c}`));
+    let attempts = 0;
+    while(cells.length < count && attempts < 200) {
+      attempts++;
+      const r = 2 + Math.floor(Math.random() * 4); // rows 2-5
+      const c = Math.floor(Math.random() * 8);
+      const key = `${r},${c}`;
+      // Ensure no two cells share row AND no two share column (truly scattered)
+      if(!usedCols.has(c) && !usedRows.has(r) && !forbidSet.has(key)) {
+        cells.push({r, c});
+        usedCols.add(c);
+        usedRows.add(r);
+      }
+    }
+    return cells;
+  }
+
+  // Refs
+  const gaugeRef  = useRef(100);
+  const timerRef  = useRef(null);
+  const boardRef  = useRef(null);
+  const logRef    = useRef(null);
+  const invRef    = useRef(0);
+  const audioRef  = useRef(null);
+  const toastRef  = useRef(null);
+  const nemesisRef = useRef(null); // mirrors nemesis state, always fresh
+
+  useEffect(()=>{
+    audioRef.current=createAudio();
+    // Resume AudioContext on first touch (mobile requirement)
+    const resume = ()=>{ getAudioCtx(); document.removeEventListener('touchstart',resume); document.removeEventListener('click',resume); };
+    document.addEventListener('touchstart',resume,{once:true});
+    document.addEventListener('click',resume,{once:true});
+  },[]);
+  useEffect(()=>{ if(logRef.current) logRef.current.scrollTop=logRef.current.scrollHeight; },[log]);
+
+  const [muted,setMuted] = useState(()=>{ try{ return localStorage.getItem('pawn_muted')==='1'; }catch{ return false; } });
+  const mutedRef = useRef(muted);
+
+  const addLog = useCallback(msg=>setLog(prev=>[...prev,msg].slice(-8)),[]);
+  const sfx = (n)=>{ if(mutedRef.current) return; try{audioRef.current?.[n]?.();}catch(e){} };
+
+  function toggleMute(){
+    const next=!mutedRef.current;
+    mutedRef.current=next; setMuted(next);
+    try{ localStorage.setItem('pawn_muted',next?'1':'0'); }catch{}
+    if(!next) sfx('click'); // play a sound when unmuting
+  }
+  function flash(cells){ setAnimCells(cells); setTimeout(()=>setAnimCells([]),750); }
+  function stopTimer(){ if(timerRef.current){clearInterval(timerRef.current);timerRef.current=null;} }
+
+  // Always update both ref and state together
+  function setNemesisSynced(val){ nemesisRef.current=val; setNemesis(val); }
+
+  function showToast(speaker,text){
+    if(dialogue) return;
+    if(toastRef.current) clearTimeout(toastRef.current);
+    setToast({speaker,text});
+    toastRef.current=setTimeout(()=>setToast(null),4000);
+  }
+
+  function getAllySpeaker(b){
+    const avail=[];
+    for(let r=0;r<8;r++) for(let c=0;c<8;c++){
+      const p=b?.[r]?.[c];
+      if(p?.color==='white'&&!p?.isPlayer&&p?.type!=='P'&&!avail.includes(p.type)) avail.push(p.type);
+    }
+    if(!avail.length) return 'K';
+    const noK=avail.filter(t=>t!=='K');
+    const pool=noK.length?noK:avail;
+    return pool[Math.floor(Math.random()*pool.length)];
+  }
+
+  // ── CINEMATIC ──────────────────────────────────────────────────────────
+  function showCinematic(lines,onDone){
+    cinematicRef.current={lines,onDone};
+    setCinematic({lines,onDone});
+    setCinLine(0);
+  }
+  function nextCinLine(){
+    const cin=cinematicRef.current;
+    if(!cin) return;
+    setCinLine(prev=>{
+      const next=prev+1;
+      if(next>=cin.lines.length){
+        const cb=cin.onDone;
+        cinematicRef.current=null;
+        setCinematic(null);
+        setTimeout(cb,80);
+        return 0;
+      }
+      return next;
+    });
+  }
+
+  // ── GAUGE ──────────────────────────────────────────────────────────────
+  function startGauge(currentBoard,pp,susp,tgt,t,kUsed,inv){
+    stopTimer();
+    gaugeRef.current=100; setGauge(100);
+    const lvl=LEVELS[level];
+    const speed=Math.max(80,lvl.gaugeSpeed-t*4);
+    timerRef.current=setInterval(()=>{
+      gaugeRef.current-=2;
+      const v=Math.max(0,gaugeRef.current);
+      setGauge(v);
+      if(v<=0){
+        stopTimer();
+        const{board:nb,moved,from,to,pieceType}=doWhiteAllyMove(currentBoard,pp);
+        if(moved){ addLog(`♙ Alliée : ${NAMES[pieceType]} ${COLS[from.c]}${8-from.r}→${COLS[to.c]}${8-to.r}`); flash([{r:from.r,c:from.c,kind:'ally_from'},{r:to.r,c:to.c,kind:'ally'}]); }
+        addLog('⏰ Hors-tour ! Passe ou bouge (suspect !)');
+        boardRef.current=nb; setBoard(nb); setPhase('late_move');
+      }
+    },speed);
+  }
+
+  useEffect(()=>()=>{stopTimer();if(toastRef.current)clearTimeout(toastRef.current);},[]);
+
+  // ── LEVEL SELECT & START ───────────────────────────────────────────────
+  function selectLevel(lvlId){
+    if(!unlockedLevels.includes(lvlId)) return;
+    setLevel(lvlId); setScreen('intro'); setPhase('intro');
+  }
+
+  function startLevel(pieceType){
+    const lvl=LEVELS[level];
+    const info=PIECES_INFO[pieceType];
+    const story=STORIES[pieceType];
+    const lvlStory=LEVEL_STORIES[level];
+    showCinematic(
+      [story.death, story.wake, ...lvlStory.intro],
+      ()=>{
+        const b=initBoard(level);
+        b[info.pos.r][info.pos.c]={type:pieceType,color:'white',isPlayer:true};
+        // Setup fragments
+        const fps=lvl.fragmentPositions?[...lvl.fragmentPositions]:[];
+        setFragPositions(fps); setFragments([]); setKingVulnerable(!fps.length);
+        // Generate random surveillance cells (max 1 per row, 1 per column)
+        const surv = lvl.surveilledCount ? generateSurveilled(lvl.surveilledCount, fps) : [];
+        setSurveilled(surv);
+        invRef.current=0; nemesisRef.current=null;
+        setChosenPiece(pieceType); setPPiece(pieceType); setPPos(info.pos);
+        setBoard(b); setFirstMove(true); setTurn(1);
+        setSuspicion(0); setTargeted(false); setNemesis(null);
+        setInvisTurns(0); setKnightUsed(false); setCaptures(0);
+        setAct(1); setLog([]); setAnimCells([]); setDialogue(null); setSuggested(null);
+        startGauge(b,info.pos,0,false,1,false,0);
+        setPhase('player_window');
+        addLog(`👁️ Tu es le ${info.label} ★.`);
+        addLog(`⏳ Bouge avant que la jauge se vide !`);
+        setTimeout(()=>{ const sp=getAllySpeaker(b); const t=getComment('first_turn',pieceType); if(t) showToast(sp,t); },2000);
+      }
+    );
+  }
+
+  // ── WIN CONDITION CHECK ────────────────────────────────────────────────
+  function checkWin(b,pp,susp,piece,currentAct,currentFrags,currentKingVuln){
+    const lvl=LEVELS[level];
+    if(!redKingAlive(b)&&(currentKingVuln||lvl.objective==='kill_king'||lvl.objective==='acts')){
+      return true;
+    }
+    return false;
+  }
+
+  function handleWin(susp,piece){
+    sfx('win');
+    const story=STORIES[piece]||STORIES.P;
+    const stars=susp<20?5:susp<40?4:susp<60?3:susp<80?2:1;
+    // Level 5 gets special multi-line cinematic ending
+    const endingLines = level===5
+      ? (FINAL_ENDINGS[piece]||FINAL_ENDINGS.P)
+      : [susp<40?story.win_stealthy:story.win_spotted];
+    // Save score
+    const entry={stars,turns:turn,susp,piece,date:new Date().toLocaleDateString('fr-FR')};
+    saveScore(level,entry); setScores(loadScores());
+    // Update profile
+    const p=loadProfile();
+    p.gamesPlayed=(p.gamesPlayed||0)+1; p.gamesWon=(p.gamesWon||0)+1;
+    p.totalCaptures=(p.totalCaptures||0)+captures;
+    if(p.bestSusp==null||susp<p.bestSusp) p.bestSusp=susp;
+    if(!p.favPiece) p.favPiece={};
+    p.favPiece[piece]=(p.favPiece[piece]||0)+1;
+    if(level===5&&stars>=3) p.achievement_ghost=true;
+    saveProfile(p); setProfile(p);
+    // Unlock next level
+    if(level<5&&!unlockedLevels.includes(level+1)){
+      const newUnlocked=[...unlockedLevels,level+1];
+      setUnlocked(newUnlocked);
+      try{localStorage.setItem('pawn_unlocked',JSON.stringify(newUnlocked));}catch(e){}
+    }
+    showCinematic(endingLines,()=>setPhase('win'));
+  }
+
+  // ── PASS TURN ─────────────────────────────────────────────────────────
+  function passTurn(){
+    stopTimer(); setDialogue(null); setSuggested(null);
+    addLog('⏸️ Tu restes immobile. Rien de suspect.');
+    const nb=(boardRef.current||board).map(r=>[...r]);
+    const inv=Math.max(0,invRef.current-1); invRef.current=inv; setInvisTurns(inv);
+    const nextTurn=turn+1; setTurn(nextTurn);
+    setPhase('enemy');
+    setTimeout(()=>triggerRedTurn(nb,pPos,suspicion,pPiece,targeted,nextTurn,inv,act,fragments,kingVulnerable),900);
+  }
+
+  // ── PLAYER MOVE ────────────────────────────────────────────────────────
+  function handleCellClick(r,c){
+    if(phase!=='player_window'&&phase!=='late_move') return;
+    const{r:pr,c:pc}=pPos;
+    if(r===pr&&c===pc){
+      if(!selected){setValidMoves(getPlayerMoves(pr,pc,pPiece,board,firstMove));setSelected(true);}
+      else{setSelected(false);setValidMoves([]);}
+      return;
+    }
+    if(selected){ const mv=validMoves.find(m=>m.r===r&&m.c===c); if(mv){doPlayerMove(mv);return;} }
+    setSelected(false);setValidMoves([]);
+  }
+
+  function doPlayerMove(mv){
+    const isLate=phase==='late_move';
+    stopTimer(); setDialogue(null); setSuggested(null);
+    const srcBoard=(isLate?boardRef.current:board).map(r=>[...r]);
+    const{r:pr,c:pc}=pPos;
+    const captured=srcBoard[mv.r][mv.c];
+    const inv=invRef.current;
+    const lvl=LEVELS[level];
+    const isSneak=mv.kind==='sneak'||mv.kind==='retreat';
+    const pieceBonus=PIECES_INFO[pPiece]?.suspBonus||0;
+    let suspGain=(mv.susp+(isLate?pieceBonus+18:isSneak?pieceBonus:0))*lvl.suspMult;
+    // Surveillance zones (levels 4 & 5) — specific cells
+    if(surveilledCells.some(s=>s.r===mv.r&&s.c===mv.c)) suspGain+=20;
+    if(inv>0) suspGain=Math.floor(suspGain/2);
+    const newSusp=Math.min(100,suspicion+suspGain);
+    const newInv=Math.max(0,inv-1); invRef.current=newInv; setInvisTurns(newInv);
+
+    let currentKingVuln=kingVulnerable;
+    let currentFrags=fragments;
+    let currentAct=act;
+
+    // Check fragment pickup
+    const fragIdx=fragPositions.findIndex(f=>f.r===mv.r&&f.c===mv.c);
+    if(fragIdx>=0){
+      const newFrags=[...fragments,{r:mv.r,c:mv.c}];
+      const newFragPos=fragPositions.filter((_,i)=>i!==fragIdx);
+      setFragments(newFrags); setFragPositions(newFragPos); currentFrags=newFrags;
+      sfx('fragment');
+      const needed=lvl.fragmentsNeeded||0;
+      if(newFrags.length>=needed&&!kingVulnerable){ setKingVulnerable(true); currentKingVuln=true; addLog(`🔮 Fragment (${newFrags.length}/${needed}) — Le Roi est maintenant vulnérable !`); }
+      else addLog(`🔮 Fragment (${newFrags.length}/${needed||lvl.fragmentCount||4})`);
+      setTimeout(()=>{ const sp=getAllySpeaker(srcBoard); const t=getComment('fragment_collected',pPiece); if(t) showToast(sp,t); },500);
+    }
+
+    // Check king capture
+    if(captured?.type==='K'&&captured?.color==='red'){
+      if(!currentKingVuln&&(lvl.objective==='fragments'||lvl.objective==='all')){
+        addLog('⚠️ Le Roi est protégé ! Collecte d\'abord les fragments.');
+        setSelected(false); setValidMoves([]);
+        startGauge(board,pPos,suspicion,targeted,turn,knightUsed,invRef.current);
+        setPhase('player_window'); return;
+      }
+      srcBoard[pr][pc]=null; srcBoard[mv.r][mv.c]={type:pPiece,color:'white',isPlayer:true};
+      flash([{r:pr,c:pc,kind:'player_from'},{r:mv.r,c:mv.c,kind:'player'}]);
+      sfx('capture'); setBoard(srcBoard); setPPos({r:mv.r,c:mv.c}); setSuspicion(newSusp);
+      handleWin(newSusp,pPiece); addLog('👑 Tu captures le Roi ! ÉCHEC ET MAT !'); return;
+    }
+
+    let newPiece=pPiece;
+    if(mv.r===0&&pPiece==='P'){
+      newPiece='Q'; setPPiece('Q'); sfx('promote'); addLog('✨ PROMOTION ! Tu es la REINE !');
+      setTimeout(()=>{ const sp=getAllySpeaker(srcBoard); const t=getComment('player_captures',pPiece); if(t) showToast(sp,t); },500);
+    }
+
+    srcBoard[pr][pc]=null; srcBoard[mv.r][mv.c]={type:newPiece,color:'white',isPlayer:true};
+    flash([{r:pr,c:pc,kind:'player_from'},{r:mv.r,c:mv.c,kind:'player'}]);
+    sfx(captured?'capture':'move');
+    setBoard(srcBoard); setPPos({r:mv.r,c:mv.c}); setSuspicion(newSusp);
+    setSelected(false); setValidMoves([]); setFirstMove(false);
+    const nextTurn=turn+1; setTurn(nextTurn);
+
+    if(captured){ addLog(`⚔️ Tu captures ${NAMES[captured.type]} Rouge !`); setCaptures(n=>n+1); setTimeout(()=>{ const sp=getAllySpeaker(srcBoard); const t=getComment('player_captures',pPiece); if(t) showToast(sp,t); },600); }
+    if(mv.kind==='sneak') addLog('👟 Mouvement furtif +suspicion');
+    if(mv.kind==='retreat') addLog('🔙 Retraite… très suspect !');
+    if(isLate) addLog('👁️ Mouvement hors-tour… Elle fronce les sourcils.');
+    if(surveilledCells.some(s=>s.r===mv.r&&s.c===mv.c)) addLog(`👁️ Case surveillée ! +20 suspicion`);
+
+    const willTarget=newSusp>=70&&!targeted;
+    if(willTarget){ setTargeted(true); sfx('alarm'); addLog('🎯 Ciblé ! Les rouges te traquent.'); setTimeout(()=>{ const sp=getAllySpeaker(srcBoard); const t=getComment('targeted',pPiece); if(t) showToast(sp,t); },800); }
+    else if(newSusp>=35&&newSusp<70&&suspicion<35){ sfx('suspect'); setTimeout(()=>{ const sp=getAllySpeaker(srcBoard); const t=getComment('suspicion_rising',pPiece); if(t) showToast(sp,t); },600); }
+
+    // Level 2: check act progression
+    if(lvl.objective==='acts'&&currentAct<3){
+      const actDef=lvl.acts[currentAct-1];
+      if(actDef.check({r:mv.r,c:mv.c})){
+        const newAct=currentAct+1; setAct(newAct); currentAct=newAct;
+        sfx('levelup');
+        addLog(`✅ ${actDef.label} — Acte ${newAct} commence !`);
+        setTimeout(()=>{ const sp=getAllySpeaker(srcBoard); const t=getComment('act_complete',pPiece); if(t) showToast(sp,t); },600);
+        if(newAct===3) setKingVulnerable(true);
+      }
+    }
+
+    // Safety win check
+    if(!redKingAlive(srcBoard)&&currentKingVuln){ handleWin(newSusp,pPiece); addLog('👑 Victoire !'); return; }
+
+    let finalBoard=srcBoard;
+    if(!isLate){
+      const{board:nb2,moved,from,to,pieceType}=doWhiteAllyMove(srcBoard,{r:mv.r,c:mv.c});
+      if(moved){ addLog(`♙ Alliée : ${NAMES[pieceType]} ${COLS[from.c]}${8-from.r}→${COLS[to.c]}${8-to.r}`); setTimeout(()=>{sfx('step');flash([{r:from.r,c:from.c,kind:'ally_from'},{r:to.r,c:to.c,kind:'ally'}]);},250); }
+      finalBoard=nb2; setBoard(nb2);
+      if(!redKingAlive(nb2)&&currentKingVuln){ handleWin(newSusp,pPiece); return; }
+    }
+    setPhase('enemy');
+    setTimeout(()=>triggerRedTurn(finalBoard,{r:mv.r,c:mv.c},newSusp,newPiece,willTarget||targeted,nextTurn,newInv,currentAct,currentFrags,currentKingVuln),1050);
+  }
+
+  // ── RED TURN ───────────────────────────────────────────────────────────
+  function triggerRedTurn(currentBoard,pp,susp,pPieceVal,tgt,t,inv,currentAct,currentFrags,currentKingVuln){
+    if(!redKingAlive(currentBoard)&&currentKingVuln){ handleWin(susp,pPieceVal); return; }
+    const reaction=getRedReaction(susp,tgt,PIECES_INFO[pPieceVal]?.label||'pion');
+    setRedReaction(reaction); if(reaction) setTimeout(()=>setRedReaction(null),3500);
+    const{board:nb,attack,movedFrom,movedTo,movedType,newNemesis}=doRedMove(currentBoard,pp,susp,tgt,t,nemesisRef.current,setNemesisSynced,level);
+    if(newNemesis&&!nemesisRef.current){ addLog(`🎯 ${NAMES[newNemesis.type]} Rouge te prend en chasse !`); sfx('alarm'); }
+    if(movedFrom&&movedTo){
+      const isNem=newNemesis&&movedTo.r===newNemesis.r&&movedTo.c===newNemesis.c;
+      addLog(`${isNem?'🔴':'♟'} ${isNem?`[NÉMÉSIS] ${NAMES[movedType]}`:`Rouge : ${NAMES[movedType]}`} ${COLS[movedFrom.c]}${8-movedFrom.r}→${COLS[movedTo.c]}${8-movedTo.r}`);
+      flash([{r:movedFrom.r,c:movedFrom.c,kind:'red_from'},{r:movedTo.r,c:movedTo.c,kind:isNem?'nemesis':'red'}]);
+    }
+    if(attack){ sfx('combat'); addLog(`⚠️ ${NAMES[attack.type]} Rouge t'attaque !`); setCombat({attacker:attack}); setBoard(nb); setPhase('combat'); return; }
+    setBoard(nb);
+    if(movedFrom&&Math.random()<0.4){ setTimeout(()=>{ const sp=getAllySpeaker(nb); const t2=getComment('first_turn',pPieceVal); if(t2) showToast(sp,t2); },600); }
+    addLog(`— Tour ${t+1} —`);
+    startGauge(nb,pp,susp,tgt,t+1,knightUsed,inv);
+    setPhase('player_window');
+  }
+
+  // ── DIALOGUE ───────────────────────────────────────────────────────────
+  function handleDialogueAccept(){
+    const dlg=dialogue; setDialogue(null); setSuggested(null);
+    if(dlg.action==='order_stay'){
+      addLog(`👑 ${SPKR[dlg.speaker]} : tu obéis. Tour passé.`);
+      stopTimer();
+      const nb=board.map(r=>[...r]);
+      const inv=Math.max(0,invRef.current-1); invRef.current=inv; setInvisTurns(inv);
+      const nextTurn=turn+1; setTurn(nextTurn);
+      setPhase('enemy');
+      setTimeout(()=>triggerRedTurn(nb,pPos,suspicion,pPiece,targeted,nextTurn,inv,act,fragments,kingVulnerable),800);
+    } else if(dlg.action==='protect'){
+      setKnightUsed(true);
+      const nb=board.map(r=>[...r]);
+      let nearest=null,nearDist=99;
+      for(let r=0;r<8;r++) for(let c=0;c<8;c++){
+        if(nb[r][c]?.color==='red'){ const d=Math.abs(r-pPos.r)+Math.abs(c-pPos.c); if(d<nearDist){nearDist=d;nearest={r,c};} }
+      }
+      if(nearest){ const p=nb[nearest.r][nearest.c]; nb[nearest.r][nearest.c]=null; flash([{r:nearest.r,c:nearest.c,kind:'red'}]); setBoard(nb); sfx('capture'); addLog(`⚔️ Le Chevalier élimine ${NAMES[p.type]} Rouge !`); if(p.type==='K'&&kingVulnerable){handleWin(suspicion,pPiece);return;} }
+    } else if(dlg.action==='invisible'){
+      invRef.current=2; setInvisTurns(2); addLog('🌫️ La Tour te couvre ! Suspicion ÷2 pendant 2 tours.');
+    }
+  }
+  function handleDialogueIgnore(){
+    const dlg=dialogue; setDialogue(null); setSuggested(null);
+    if(dlg.action==='order_stay'){ addLog(`Ordre ignoré. +10 suspicion.`); setSuspicion(s=>Math.min(100,s+10)); }
+  }
+
+  // ── COMBAT ─────────────────────────────────────────────────────────────
+  function handleCombat(action){
+    const chance=defendChance(suspicion);
+    const doLose=()=>{
+      sfx('lose');
+      const p=loadProfile(); p.gamesPlayed=(p.gamesPlayed||0)+1; p.gamesLost=(p.gamesLost||0)+1;
+      saveProfile(p); setProfile(p);
+      showCinematic([(STORIES[pPiece]||STORIES.P).lose],()=>setPhase('lose'));
+    };
+    if(action==='defend'){
+      if(Math.random()<chance){ sfx('move'); addLog(`🛡️ Défense ! (${Math.round(chance*100)}%)`); const ns=Math.min(100,suspicion+5); setSuspicion(ns); const nb=board.map(r=>[...r]); setCombat(null); startGauge(nb,pPos,ns,targeted,turn,knightUsed,invRef.current); setPhase('player_window'); }
+      else{ addLog(`💥 Échoué (${Math.round(chance*100)}%)`); setCombat(null); doLose(); }
+    } else if(action==='dodge'){
+      const{r,c}=pPos;
+      const opts=[[r,c-1],[r,c+1],[r+1,c]].filter(([nr,nc])=>nr>=0&&nr<8&&nc>=0&&nc<8&&!board[nr][nc]);
+      if(opts.length>0){
+        const[nr,nc]=opts[Math.floor(Math.random()*opts.length)];
+        const nb=board.map(r=>[...r]); nb[r][c]=null; nb[nr][nc]={type:pPiece,color:'white',isPlayer:true};
+        flash([{r,c,kind:'player_from'},{r:nr,c:nc,kind:'player'}]);
+        setBoard(nb); setPPos({r:nr,c:nc}); sfx('move'); addLog('💨 Esquive !');
+        const ns=Math.min(100,suspicion+8); setSuspicion(ns); setCombat(null);
+        startGauge(nb,{r:nr,c:nc},ns,targeted,turn,knightUsed,invRef.current); setPhase('player_window');
+      } else { addLog('😰 Aucune issue !'); setCombat(null); doLose(); }
+    } else {
+      const att=combat.attacker;
+      const nb=board.map(r=>[...r]);
+      for(let r=0;r<8;r++) for(let c=0;c<8;c++){ if(nb[r][c]?.color==='red'&&Math.abs(r-pPos.r)<=1&&Math.abs(c-pPos.c)<=1){nb[r][c]=null;break;} }
+      sfx('capture'); addLog(`⚡ ${NAMES[att.type]} éliminé !`);
+      const ns=Math.min(100,suspicion+35); setSuspicion(ns);
+      if(att.type==='K'&&kingVulnerable){ setBoard(nb); setCombat(null); handleWin(ns,pPiece); return; }
+      setBoard(nb); setCombat(null);
+      startGauge(nb,pPos,ns,targeted,turn,knightUsed,invRef.current); setPhase('player_window');
+    }
+  }
+
+  // ── RESET ──────────────────────────────────────────────────────────────
+  function resetToLevelSelect(){
+    stopTimer(); if(toastRef.current) clearTimeout(toastRef.current);
+    setPhase('level_select'); setScreen('level_select'); setBoard(null); setLog([]); setCinematic(null);
+    setCinLine(0); cinematicRef.current=null; setNemesis(null); nemesisRef.current=null; setToast(null);
+    setFragments([]); setFragPositions([]); setKingVulnerable(false); setAct(1);
+    setCaptures(0); setSuspicion(0); setTargeted(false); setSurveilled([]);
+  }
+
+  // ── RENDER HELPERS ─────────────────────────────────────────────────────
+  const isMv=(r,c)=>validMoves.some(m=>m.r===r&&m.c===c);
+  const getMv=(r,c)=>validMoves.find(m=>m.r===r&&m.c===c);
+  const getAnim=(r,c)=>animCells.find(a=>a.r===r&&a.c===c);
+  const isSug=(r,c)=>suggestedMove?.r===r&&suggestedMove?.c===c;
+  const isNemCell=(r,c)=>nemesis?.r===r&&nemesis?.c===c;
+  const isFrag=(r,c)=>fragPositions.some(f=>f.r===r&&f.c===c);
+  const isSurv=(r,c)=>surveilledCells.some(s=>s.r===r&&s.c===c);
+
+  const suspCol=suspicion<40?'#5a9a40':suspicion<70?'#c09020':'#c03020';
+  const gaugeCol=gauge>50?'#4a8a40':gauge>25?'#c09020':'#c03020';
+  const CS='clamp(34px,10.2vw,58px)';
+
+  const bgTop=suspicion<40?'#f5f0e8':suspicion<70?'#f0e8d0':'#f5e8e0';
+  const bgMid=suspicion<40?'#e8e0d0':suspicion<70?'#e0d0b0':'#e8d0c8';
+  const dynBg=`radial-gradient(ellipse at top,${bgTop} 0%,${bgMid} 60%,#d8cfc0 100%)`;
+  const redGlow=suspicion>=70?'radial-gradient(circle at 85% 15%,rgba(200,80,60,.14) 0%,transparent 55%)':suspicion>=35?'radial-gradient(circle at 85% 15%,rgba(180,120,40,.08) 0%,transparent 50%)':'radial-gradient(circle at 85% 15%,rgba(200,180,100,.05) 0%,transparent 50%)';
+
+  const animBg=(kind)=>({
+    'red':'rgba(200,50,50,.65)','red_from':'rgba(200,50,50,.25)',
+    'nemesis':'rgba(200,10,10,.9)','nemesis_from':'rgba(200,10,10,.35)',
+    'ally':'rgba(80,180,90,.55)','ally_from':'rgba(80,180,90,.2)',
+    'player':'rgba(200,160,20,.55)','player_from':'rgba(200,160,20,.2)',
+  }[kind]||'transparent');
+
+  const lvlCfg=LEVELS[level];
+
+  // ── PROGRESS BAR FOR OBJECTIVES ────────────────────────────────────────
+  function renderObjective(){
+    if(!board) return null;
+    const lvl=LEVELS[level];
+    if(lvl.objective==='kill_king') return <span style={{color:'#8a7040',fontSize:'.6rem'}}>🎯 Tue le Roi Rouge</span>;
+    if(lvl.objective==='acts') return (
+      <span style={{color:'#8a7040',fontSize:'.6rem'}}>
+        {lvl.acts.map((a,i)=><span key={i} style={{marginRight:6,color:i+1<act?'#5a9a40':i+1===act?'#c09020':'#b0a080'}}>{i+1<act?'✅':i+1===act?'▶':'○'} {a.label}</span>)}
+      </span>
+    );
+    if(lvl.objective==='fragments'||lvl.objective==='all'){
+      const needed=lvl.fragmentsNeeded||2; const total=lvl.fragmentCount||4;
+      return <span style={{color:'#8a7040',fontSize:'.6rem'}}>🔮 Fragments : {fragments.length}/{needed} {fragments.length>=needed?'— Roi vulnérable ✅':'— Tue le Roi après'}</span>;
+    }
+    if(lvl.objective==='guarded_king') return <span style={{color:'#8a7040',fontSize:'.6rem'}}>🛡️ Élimine les gardes puis le Roi</span>;
+    return null;
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  // RENDER
+  // ══════════════════════════════════════════════════════════════════════
+  return (
+    <div style={{minHeight:'100vh',background:dynBg,transition:'background 1.5s ease',display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',fontFamily:'"Palatino Linotype","Book Antiqua",Palatino,serif',padding:'12px',userSelect:'none'}}>
+      <div style={{position:'fixed',inset:0,pointerEvents:'none',background:`radial-gradient(circle at 15% 85%,rgba(150,50,200,.06) 0%,transparent 50%),${redGlow}`,transition:'background 1.5s ease'}}/>
+
+      {/* HEADER */}
+      <h1 style={{color:'#8a6a10',fontSize:'clamp(1.1rem,3.5vw,1.7rem)',letterSpacing:'.4em',margin:'0 0 1px',fontWeight:400,textShadow:'0 0 20px rgba(200,160,40,.25)',textTransform:'uppercase',visibility:screen==='splash'||screen==='profile'||screen==='scores'?'hidden':'visible'}}>♟ PAWN</h1>
+      <p style={{color:'#b8a070',fontSize:'.58rem',letterSpacing:'.4em',margin:'0 0 8px',visibility:screen==='splash'||screen==='profile'||screen==='scores'?'hidden':'visible'}}>
+        {phase==='level_select'?'MORT & MAT':`MORT & MAT · N${level} · Tour ${turn}`}
+        {invisTurns>0&&<span style={{color:'#5a8a50'}}> · 🌫️ Couverture</span>}
+      </p>
+
+      {/* JAUGES */}
+      {phase!=='level_select'&&phase!=='intro'&&(
+        <>
+          <div style={{width:'100%',maxWidth:'510px',display:'flex',justifyContent:'space-between',marginBottom:'3px'}}>
+            <span style={{color:'#4050a0',fontSize:'.62rem'}}>♛ Joueuse Blanche — alliée</span>
+            <span style={{color:'#a02020',fontSize:'.62rem'}}>Joueuse Rouge ♛ — ennemie</span>
+          </div>
+          <div style={{width:'100%',maxWidth:'510px',marginBottom:'5px',display:'flex',gap:'12px'}}>
+            <div style={{flex:1}}>
+              <div style={{display:'flex',justifyContent:'space-between',color:'#4050a0',fontSize:'.58rem',marginBottom:'2px'}}>
+                <span>JAUGE ALLIÉE</span>
+                <span style={{color:phase==='late_move'?'#c03020':gaugeCol,fontSize:'.56rem',animation:phase==='late_move'?'blink .5s infinite':'none'}}>{phase==='late_move'?'HORS TOUR':phase==='player_window'?`${Math.round(gauge)}%`:'—'}</span>
+              </div>
+              <div style={{height:'3px',background:'#d0d8e0',borderRadius:'2px',overflow:'hidden'}}>
+                <div style={{height:'100%',width:`${gauge}%`,background:`linear-gradient(90deg,#5090e0,${gaugeCol})`,transition:'width .15s linear'}}/>
+              </div>
+            </div>
+            <div style={{flex:1}}>
+              <div style={{display:'flex',justifyContent:'space-between',color:'#9a5040',fontSize:'.58rem',marginBottom:'2px'}}>
+                <span>SUSPICION {targeted&&<span style={{color:'#c02020'}}>⚠️</span>}</span>
+                <span style={{color:suspCol,fontWeight:'bold'}}>{suspicion}% <span style={{fontWeight:'normal',color:'#b09060',fontSize:'.52rem'}}>(déf.{Math.round(defendChance(suspicion)*100)}%)</span></span>
+              </div>
+              <div style={{height:'3px',background:'#d0c8b0',borderRadius:'2px',overflow:'hidden'}}>
+                <div style={{height:'100%',width:`${suspicion}%`,background:`linear-gradient(90deg,#5aa040,${suspCol})`,transition:'all .4s'}}/>
+              </div>
+            </div>
+          </div>
+          {/* Objective */}
+          <div style={{width:'100%',maxWidth:'510px',marginBottom:'5px',background:'rgba(255,252,240,.7)',border:'1px solid rgba(200,170,80,.25)',borderRadius:'3px',padding:'5px 10px'}}>
+            {renderObjective()}
+          </div>
+        </>
+      )}
+
+      {/* RED REACTION */}
+      {redReaction&&board&&(
+        <div style={{width:'100%',maxWidth:'510px',marginBottom:'5px',display:'flex',justifyContent:'flex-end'}}>
+          <div style={{maxWidth:'78%',background:redReaction.level==='alarmed'?'rgba(255,232,228,.95)':redReaction.level==='suspicious'?'rgba(255,244,222,.95)':'rgba(250,247,238,.95)',border:`1px solid ${redReaction.level==='alarmed'?'rgba(200,60,40,.4)':redReaction.level==='suspicious'?'rgba(180,120,30,.3)':'rgba(180,160,80,.2)'}`,borderRadius:'6px 2px 6px 6px',padding:'6px 10px',animation:'fadeSlide .3s ease'}}>
+            <div style={{fontSize:'.55rem',letterSpacing:'.1em',marginBottom:'2px',color:redReaction.level==='alarmed'?'#c02020':redReaction.level==='suspicious'?'#a05020':'#8a7840'}}>{redReaction.level==='alarmed'?'⚠️ JOUEUSE ROUGE — ALARMÉE':redReaction.level==='suspicious'?'🤨 MÉFIANTE':'💭 JOUEUSE ROUGE'}</div>
+            <div style={{color:redReaction.level==='alarmed'?'#a02020':redReaction.level==='suspicious'?'#806020':'#706040',fontSize:'.75rem',fontStyle:'italic',lineHeight:1.5}}>"{redReaction.text}"</div>
+          </div>
+        </div>
+      )}
+
+      {/* ALLY TOAST */}
+      {narrativeToast&&board&&!cinematic&&(
+        <div style={{width:'100%',maxWidth:'510px',marginBottom:'5px',display:'flex',justifyContent:'flex-start',animation:'fadeSlide .35s ease'}}>
+          <div style={{maxWidth:'80%',background:'rgba(255,252,242,.96)',border:`1px solid ${SPKR_COL[narrativeToast.speaker]||'#c8b060'}55`,borderRadius:'2px 8px 8px 8px',padding:'6px 11px',boxShadow:'0 2px 10px rgba(160,130,40,.1)'}}>
+            <div style={{fontSize:'.55rem',letterSpacing:'.1em',marginBottom:'2px',color:SPKR_COL[narrativeToast.speaker]||'#9a7020'}}>{narrativeToast.speaker==='K'?'♔':narrativeToast.speaker==='Q'?'♕':narrativeToast.speaker==='N'?'♘':narrativeToast.speaker==='R'?'♖':'♗'}{' '}{SPKR[narrativeToast.speaker]?.toUpperCase()||'ALLIÉ'}</div>
+            <div style={{color:'#5a4020',fontSize:'.75rem',fontStyle:'italic',lineHeight:1.5}}>"{narrativeToast.text}"</div>
+          </div>
+        </div>
+      )}
+
+      {/* DIALOGUE */}
+      {dialogue&&board&&!cinematic&&(
+        <div style={{width:'100%',maxWidth:'510px',marginBottom:'6px',background:'rgba(255,252,240,.94)',border:`1px solid ${SPKR_COL[dialogue.speaker]||'#c8b060'}55`,borderRadius:'4px',padding:'8px 12px',display:'flex',flexDirection:'column',gap:'6px',boxShadow:'0 2px 10px rgba(180,150,60,.1)'}}>
+          <div style={{display:'flex',gap:'8px',alignItems:'flex-start'}}>
+            <span style={{fontSize:'1rem'}}>{dialogue.speaker==='K'?'♔':dialogue.speaker==='Q'?'♕':dialogue.speaker==='N'?'♘':dialogue.speaker==='R'?'♖':'♗'}</span>
+            <div><div style={{color:SPKR_COL[dialogue.speaker],fontSize:'.6rem',letterSpacing:'.1em',marginBottom:'2px'}}>{SPKR[dialogue.speaker]?.toUpperCase()}</div><div style={{color:'#5a4820',fontSize:'.76rem',lineHeight:1.55,fontStyle:'italic'}}>"{dialogue.text}"</div></div>
+          </div>
+          {dialogue.action&&dialogue.action!=='suggest'&&(
+            <div style={{display:'flex',gap:'6px',justifyContent:'flex-end'}}>
+              <button onClick={handleDialogueIgnore} style={{background:'transparent',border:'1px solid #c8b880',color:'#9a8840',padding:'4px 10px',cursor:'pointer',fontSize:'.66rem',fontFamily:'inherit'}}>{dialogue.action==='order_stay'?'Ignorer':'Refuser'}</button>
+              <button onClick={handleDialogueAccept} style={{background:`${SPKR_COL[dialogue.speaker]}22`,border:`1px solid ${SPKR_COL[dialogue.speaker]}88`,color:SPKR_COL[dialogue.speaker],padding:'4px 10px',cursor:'pointer',fontSize:'.66rem',fontFamily:'inherit'}}>{dialogue.action==='order_stay'?'Obéir':'Accepter'}</button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* BOARD */}
+      {board&&(
+        <div style={{display:'grid',gridTemplateColumns:'repeat(8,1fr)',border:'2px solid #c8a840',boxShadow:'0 4px 28px rgba(180,140,40,.2)',width:'100%',maxWidth:'510px'}}>
+          {Array(8).fill(null).map((_,r)=>Array(8).fill(null).map((_,c)=>{
+            const piece=board[r][c];
+            const isPC=piece?.isPlayer;
+            const isLight=(r+c)%2===0;
+            const isVM=isMv(r,c);
+            const mv=getMv(r,c);
+            const anim=getAnim(r,c);
+            const isNem=isNemCell(r,c);
+            const isFr=isFrag(r,c);
+            const isSurveilled=isSurv(r,c);
+
+            let cellBg=isPC?'rgba(200,160,20,.18)':isNem?'rgba(200,20,20,.1)':isFr?'rgba(100,60,180,.12)':isVM?(mv?.kind==='capture'?'rgba(200,50,30,.14)':'rgba(40,160,80,.1)'):isLight?'rgba(255,252,242,.95)':'rgba(185,158,100,.6)';
+            // Surveilled cells: clear red border outline, no background change (less confusing)
+            const survOutline = isSurveilled&&!isPC ? '2px solid rgba(180,40,40,.55)' : null;
+
+            return(
+              <div key={`${r}-${c}`} onClick={()=>handleCellClick(r,c)} style={{width:CS,height:CS,background:cellBg,cursor:(isPC||isVM)?'pointer':'default',display:'flex',alignItems:'center',justifyContent:'center',position:'relative',transition:'background .15s',boxShadow:isPC?'inset 0 0 10px rgba(200,160,20,.28)':isNem?'inset 0 0 10px rgba(200,20,20,.22)':'none',outline:survOutline||(isPC?'2px solid rgba(200,160,20,.7)':isNem?'2px solid rgba(200,20,20,.45)':isVM?`1px solid ${mv?.kind==='capture'?'rgba(200,50,30,.35)':'rgba(40,160,80,.3)'}`:'none')}}>
+                {anim&&<div style={{position:'absolute',inset:0,background:animBg(anim.kind),animation:'flashIn .75s ease-out forwards',pointerEvents:'none',zIndex:3}}/>}
+                {isSurveilled&&!piece&&<div style={{position:'absolute',top:1,left:0,right:0,textAlign:'center',fontSize:'.28rem',color:'rgba(180,60,60,.35)',lineHeight:1}}>👁</div>}
+                {isFr&&!piece&&<div style={{position:'absolute',inset:0,display:'flex',alignItems:'center',justifyContent:'center',fontSize:'.9rem',animation:'glow 1.5s ease-in-out infinite',opacity:.7}}>🔮</div>}
+                {isPC&&<div style={{position:'absolute',bottom:0,left:0,right:0,textAlign:'center',fontSize:'.33rem',fontWeight:'bold',color:'#9a7000',lineHeight:1,zIndex:2}}>TOI</div>}
+                {isNem&&!isPC&&<div style={{position:'absolute',top:1,left:0,right:0,textAlign:'center',fontSize:'.28rem',color:'#c02020',lineHeight:1,zIndex:2,animation:'blink .8s infinite'}}>👁</div>}
+                {isVM&&!piece&&!isFr&&<div style={{width:'30%',height:'30%',borderRadius:'50%',background:mv?.kind==='capture'?'rgba(200,50,30,.5)':'rgba(40,160,80,.45)',boxShadow:`0 0 8px ${mv?.kind==='capture'?'rgba(200,50,30,.35)':'rgba(40,160,80,.35)'}`}}/>}
+                {piece&&(
+                  <span style={{fontSize:'clamp(14px,4.4vw,25px)',lineHeight:1,color:isPC?'#9a7000':isNem?'#900000':piece.color==='red'?'#b01818':'#1a1410',filter:isPC?'drop-shadow(0 0 5px rgba(200,160,0,.8))':isNem?'drop-shadow(0 0 6px rgba(180,0,0,.8))':piece.color==='red'?'drop-shadow(0 0 3px rgba(180,20,20,.5))':'drop-shadow(0 0 2px rgba(0,0,0,.2))',animation:(isPC||isNem)?'glow 2s ease-in-out infinite':'none',position:'relative',zIndex:1,marginBottom:isPC?'4px':'0'}}>
+                    {piece.color==='red'?RED_SYM[piece.type]:WHT_SYM[piece.type]}
+                  </span>
+                )}
+                {isPC&&<div style={{position:'absolute',inset:'2px',border:'1.5px solid rgba(200,160,20,.45)',borderRadius:'1px',animation:'ring 2s ease-in-out infinite',pointerEvents:'none'}}/>}
+              </div>
+            );
+          }))}
+        </div>
+      )}
+
+      {board&&<div style={{display:'flex',width:'100%',maxWidth:'510px',justifyContent:'space-around',marginTop:'2px'}}>{COLS.map(l=><span key={l} style={{color:'#c0b068',fontSize:'.48rem',flex:1,textAlign:'center'}}>{l}</span>)}</div>}
+
+      {/* LOG */}
+      {board&&(
+        <div ref={logRef} style={{width:'100%',maxWidth:'510px',marginTop:'5px',background:'rgba(255,252,240,.88)',border:'1px solid rgba(200,170,80,.3)',borderRadius:'3px',padding:'6px 10px',maxHeight:'88px',overflowY:'auto',boxShadow:'0 2px 8px rgba(180,140,40,.08)'}}>
+          {log.map((e,i)=>{ const isNemLog=e.startsWith('🔴'); const isAlly=e.startsWith('♙'); const isRed=e.startsWith('♟'); return <div key={i} style={{color:i===log.length-1?(isNemLog?'#900000':isRed?'#b01818':isAlly?'#3a8030':'#8a6010'):isNemLog?'#b06060':isRed?'#b07060':isAlly?'#80a870':'#c0a860',fontWeight:isNemLog&&i===log.length-1?'bold':'normal',fontSize:'.7rem',lineHeight:1.65}}>{e}</div>; })}
+        </div>
+      )}
+
+      {/* PASS BUTTON */}
+      {phase==='late_move'&&<button onClick={passTurn} style={{marginTop:'6px',background:'rgba(255,252,240,.9)',border:'1px solid rgba(180,140,40,.45)',color:'#8a6810',padding:'7px 20px',cursor:'pointer',fontSize:'.7rem',letterSpacing:'.18em',fontFamily:'inherit',textTransform:'uppercase'}}>⏸ PASSER (rester immobile)</button>}
+      {phase==='enemy'&&<div style={{marginTop:'4px',color:'#b02010',fontSize:'.58rem',letterSpacing:'.2em',animation:'blink 1s infinite'}}>LES ROUGES JOUENT…</div>}
+
+      {/* LEGEND */}
+      {board&&<div style={{marginTop:'4px',display:'flex',gap:'9px',fontSize:'.56rem',color:'#b09850',flexWrap:'wrap',justifyContent:'center'}}>
+        <span style={{color:'#9a7000'}}>★ TOI</span><span>🟢 Normal</span><span>🔴 Capture</span>
+        {LEVELS[level]?.fragmentPositions&&<span style={{color:'#7060b0'}}>🔮 Fragment</span>}
+        {surveilledCells.length>0&&<span style={{color:'#b04040'}}>🔴 Surveillé (+20 susp)</span>}
+        {nemesis&&<span style={{color:'#900000',fontWeight:'bold'}}>👁 NÉMÉSIS</span>}
+      </div>}
+
+      {/* ── OVERLAYS ── */}
+
+      {/* MUTE BUTTON — toujours visible */}
+      <button onClick={toggleMute} style={{
+        position:'fixed',top:'10px',left:'12px',zIndex:300,
+        background:'rgba(255,252,240,.88)',
+        border:'1px solid rgba(200,170,80,.4)',
+        color:'#8a6810',padding:'5px 10px',cursor:'pointer',
+        fontSize:'.75rem',letterSpacing:'.05em',
+        fontFamily:'inherit',borderRadius:'2px',
+      }}>
+        {muted ? '🔇' : '🔊'}
+      </button>
+
+      {/* HOME BUTTON — visible during game */}
+      {board&&phase!=='win'&&phase!=='lose'&&phase!=='combat'&&!cinematic&&(
+        <button onClick={()=>{if(window.confirm('Retourner à l\'accueil ? La partie sera perdue.')){resetToLevelSelect();setScreen('splash');}}}
+          style={{position:'fixed',top:'10px',right:'12px',zIndex:90,background:'rgba(255,252,240,.88)',border:'1px solid rgba(200,170,80,.4)',color:'#8a6810',padding:'5px 10px',cursor:'pointer',fontSize:'.6rem',letterSpacing:'.1em',fontFamily:'inherit',borderRadius:'2px'}}>
+          ⌂ Accueil
+        </button>
+      )}
+
+      {/* ── SPLASH ─────────────────────────────────────────────── */}
+      {screen==='splash'&&!cinematic&&(
+        <div style={{...OV, background:'linear-gradient(160deg,#f5f0e8 0%,#e8dfc8 60%,#d8cfc0 100%)', zIndex:150}}>          {/* Decorative board bg */}
+          <div style={{position:'absolute',inset:0,opacity:.06,pointerEvents:'none',display:'grid',gridTemplateColumns:'repeat(8,1fr)'}}>
+            {Array(64).fill(null).map((_,i)=><div key={i} style={{background:(Math.floor(i/8)+i)%2===0?'#000':'transparent'}}/>)}
+          </div>
+          <div style={{textAlign:'center',zIndex:1,padding:'0 24px',maxWidth:'380px'}}>
+            {/* Animated title */}
+            <div style={{fontSize:'3.5rem',marginBottom:'4px',animation:'float 3s ease-in-out infinite',filter:'drop-shadow(0 4px 16px rgba(180,140,20,.3))'}}>♟</div>
+            <h1 style={{color:'#7a5a08',fontSize:'clamp(2rem,8vw,3rem)',letterSpacing:'.5em',fontWeight:400,margin:'0 0 4px',textShadow:'0 2px 20px rgba(200,160,40,.3)'}}>PAWN</h1>
+            <p style={{color:'#b09060',fontSize:'.7rem',letterSpacing:'.5em',margin:'0 0 32px'}}>MORT & MAT</p>
+
+            {/* Nav buttons */}
+            <div style={{display:'flex',flexDirection:'column',gap:'10px',marginBottom:'28px'}}>
+              <button onClick={()=>{sfx('click');setScreen('level_select');setPhase('level_select');}} style={{...SBtn,fontSize:'.85rem',padding:'14px 0',letterSpacing:'.5em',width:'100%'}}>
+                ▶ JOUER
+              </button>
+              <div style={{display:'flex',gap:'10px'}}>
+                <button onClick={()=>setScreen('scores')} style={{...EBtn,flex:1,padding:'10px 0',fontSize:'.7rem',letterSpacing:'.25em'}}>
+                  🏆 SCORES
+                </button>
+                <button onClick={()=>setScreen('profile')} style={{...EBtn,flex:1,padding:'10px 0',fontSize:'.7rem',letterSpacing:'.25em'}}>
+                  👤 PROFIL
+                </button>
+              </div>
+              <button onClick={()=>{setTutStep(0);setShowTutorial(true);}} style={{...EBtn,width:'100%',padding:'9px 0',fontSize:'.7rem',letterSpacing:'.25em'}}>
+                📖 TUTORIEL
+              </button>
+              <button onClick={()=>setScreen('credits')} style={{...EBtn,width:'100%',padding:'7px 0',fontSize:'.62rem',letterSpacing:'.2em',opacity:.6}}>
+                ✦ CRÉDITS
+              </button>
+            </div>
+
+            {/* Quick stats teaser */}
+            {profile.gamesPlayed>0&&(
+              <div style={{display:'flex',gap:'16px',justifyContent:'center',opacity:.7}}>
+                {[['Parties',profile.gamesPlayed||0],['Victoires',profile.gamesWon||0],['Meilleure susp.',profile.bestSusp!=null?`${profile.bestSusp}%`:'—']].map(([k,v])=>(
+                  <div key={k} style={{textAlign:'center'}}>
+                    <div style={{color:'#9a7010',fontSize:'.85rem',fontWeight:'bold'}}>{v}</div>
+                    <div style={{color:'#b09860',fontSize:'.55rem',letterSpacing:'.05em'}}>{k}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ── PROFIL ─────────────────────────────────────────────── */}
+      {screen==='profile'&&!cinematic&&(
+        <div style={{...OV, zIndex:150}}>
+          <div style={{width:'100%',maxWidth:'380px',padding:'0 20px'}}>
+            <div style={{textAlign:'center',marginBottom:'16px'}}>
+              <div style={{fontSize:'2rem',marginBottom:'4px'}}>👤</div>
+              <h2 style={{color:'#8a6810',fontSize:'clamp(.9rem,3.5vw,1.2rem)',letterSpacing:'.35em',fontWeight:400}}>PROFIL</h2>
+            </div>
+
+            {/* Stats grid */}
+            <div style={{background:'rgba(255,252,238,.9)',border:'1px solid rgba(200,170,60,.3)',borderRadius:'6px',padding:'14px 16px',marginBottom:'12px'}}>
+              {[
+                ['🎮 Parties jouées', profile.gamesPlayed||0],
+                ['🏆 Victoires', profile.gamesWon||0],
+                ['💀 Défaites', profile.gamesLost||0],
+                ['🎯 Meilleure discrétion', profile.bestSusp!=null?`${profile.bestSusp}% suspicion`:'—'],
+                ['⚔️ Total captures', profile.totalCaptures||0],
+                ['📈 Taux de victoire', profile.gamesPlayed>0?`${Math.round((profile.gamesWon||0)/profile.gamesPlayed*100)}%`:'—'],
+              ].map(([k,v])=>(
+                <div key={k} style={{display:'flex',justifyContent:'space-between',borderBottom:'1px solid rgba(200,170,60,.15)',padding:'5px 0',fontSize:'.74rem'}}>
+                  <span style={{color:'#7a6030'}}>{k}</span>
+                  <span style={{color:'#9a7010',fontWeight:'bold'}}>{v}</span>
+                </div>
+              ))}
+            </div>
+
+            {/* Fav piece */}
+            {profile.favPiece&&Object.keys(profile.favPiece).length>0&&(
+              <div style={{background:'rgba(255,252,238,.9)',border:'1px solid rgba(200,170,60,.3)',borderRadius:'6px',padding:'12px 16px',marginBottom:'12px'}}>
+                <div style={{color:'#8a7040',fontSize:'.62rem',letterSpacing:'.15em',marginBottom:'8px'}}>PIÈCES JOUÉES</div>
+                <div style={{display:'flex',gap:'10px',justifyContent:'center'}}>
+                  {Object.entries(profile.favPiece).sort((a,b)=>b[1]-a[1]).map(([type,count])=>(
+                    <div key={type} style={{textAlign:'center'}}>
+                      <div style={{fontSize:'1.4rem'}}>{PIECES_INFO[type]?.sym||'♟'}</div>
+                      <div style={{color:'#9a7010',fontSize:'.65rem',fontWeight:'bold'}}>{PIECES_INFO[type]?.label}</div>
+                      <div style={{color:'#b09060',fontSize:'.55rem'}}>{count}×</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Achievements */}
+            {profile.achievement_ghost&&(
+              <div style={{background:'rgba(240,235,200,.9)',border:'1px solid rgba(180,150,40,.4)',borderRadius:'6px',padding:'10px 14px',marginBottom:'12px',display:'flex',alignItems:'center',gap:'10px'}}>
+                <span style={{fontSize:'1.4rem'}}>👻</span>
+                <div><div style={{color:'#8a6810',fontSize:'.72rem',fontWeight:'bold'}}>Fantôme</div><div style={{color:'#9a8050',fontSize:'.62rem'}}>Niveau 5 complété avec 3+ étoiles</div></div>
+              </div>
+            )}
+
+            <div style={{display:'flex',gap:'8px',justifyContent:'center'}}>
+              <button onClick={()=>setScreen('splash')} style={EBtn}>← Accueil</button>
+              <button onClick={()=>{if(window.confirm('Réinitialiser le profil ?')){saveProfile({});setProfile({});}}} style={{...EBtn,color:'#c03020',borderColor:'#c03020',fontSize:'.65rem'}}>Réinitialiser</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── SCORES ─────────────────────────────────────────────── */}
+      {screen==='scores'&&!cinematic&&(
+        <div style={{...OV, zIndex:150}}>
+          <div style={{width:'100%',maxWidth:'380px',padding:'0 20px'}}>
+            <div style={{textAlign:'center',marginBottom:'14px'}}>
+              <div style={{fontSize:'2rem',marginBottom:'4px'}}>🏆</div>
+              <h2 style={{color:'#8a6810',fontSize:'clamp(.9rem,3.5vw,1.2rem)',letterSpacing:'.35em',fontWeight:400}}>MEILLEURS SCORES</h2>
+            </div>
+            <div style={{display:'flex',flexDirection:'column',gap:'8px',marginBottom:'14px',maxHeight:'75vh',overflowY:'auto'}}>
+              {Object.entries(LEVELS).map(([id,lvl])=>{
+                const lvlScores=scores[id]||[];
+                return(
+                  <div key={id} style={{background:'rgba(255,252,238,.9)',border:`1px solid ${lvl.color}44`,borderRadius:'5px',padding:'10px 13px'}}>
+                    <div style={{display:'flex',alignItems:'center',gap:'6px',marginBottom:'6px'}}>
+                      <span style={{fontSize:'1rem'}}>{lvl.icon}</span>
+                      <span style={{color:lvl.color,fontSize:'.72rem',fontWeight:'bold'}}>N{id} — {lvl.name}</span>
+                    </div>
+                    {lvlScores.length===0?(
+                      <div style={{color:'#c0b080',fontSize:'.65rem',fontStyle:'italic'}}>Aucune victoire encore</div>
+                    ):(
+                      lvlScores.map((s,i)=>(
+                        <div key={i} style={{display:'flex',justifyContent:'space-between',alignItems:'center',padding:'3px 0',borderBottom:'1px solid rgba(200,170,60,.12)',fontSize:'.68rem'}}>
+                          <span style={{color:'#c8a020'}}>{Array(s.stars).fill('★').join('')}{Array(5-s.stars).fill('☆').join('')}</span>
+                          <span style={{color:'#7a6030'}}>{PIECES_INFO[s.piece]?.sym} Tour {s.turns}</span>
+                          <span style={{color:'#9a7010'}}>{s.susp}% susp</span>
+                          <span style={{color:'#b0a060',fontSize:'.58rem'}}>{s.date}</span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <div style={{textAlign:'center'}}>
+              <button onClick={()=>setScreen('splash')} style={EBtn}>← Accueil</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── CRÉDITS ────────────────────────────────────────────── */}
+      {screen==='credits'&&!cinematic&&(
+        <div style={{...OV, zIndex:150}}>
+          <div style={{width:'100%',maxWidth:'360px',padding:'0 24px',textAlign:'center'}}>
+            <div style={{fontSize:'2.5rem',marginBottom:'10px',filter:'drop-shadow(0 0 16px rgba(180,140,20,.4))',animation:'float 3s ease-in-out infinite'}}>♟</div>
+            <h2 style={{color:'#8a6810',fontSize:'clamp(.9rem,3.5vw,1.3rem)',letterSpacing:'.45em',fontWeight:400,marginBottom:'6px'}}>PAWN</h2>
+            <p style={{color:'#b09060',fontSize:'.6rem',letterSpacing:'.4em',marginBottom:'28px'}}>MORT & MAT</p>
+
+            <div style={{background:'rgba(255,252,238,.9)',border:'1px solid rgba(200,170,60,.3)',borderRadius:'6px',padding:'20px 18px',marginBottom:'20px'}}>
+              <div style={{marginBottom:'18px'}}>
+                <div style={{color:'#9a8050',fontSize:'.58rem',letterSpacing:'.2em',marginBottom:'6px'}}>CRÉÉ PAR</div>
+                <div style={{color:'#8a6010',fontSize:'clamp(1.1rem,5vw,1.5rem)',letterSpacing:'.3em',fontWeight:400}}>ISAYA</div>
+              </div>
+
+              <div style={{height:'1px',background:'rgba(200,170,60,.2)',margin:'14px 0'}}/>
+
+              <div style={{display:'flex',flexDirection:'column',gap:'8px',textAlign:'left'}}>
+                {[
+                  ['🎮','Concept & Game Design','Isaya'],
+                  ['🎨','Interface & Direction artistique','Isaya'],
+                  ['📖','Narration & Dialogues','Isaya'],
+                  ['⚙️','Développement','Claude (Anthropic)'],
+                  ['🔊','Sound Design','Web Audio API'],
+                ].map(([icon,role,who])=>(
+                  <div key={role} style={{display:'flex',justifyContent:'space-between',alignItems:'center',fontSize:'.7rem'}}>
+                    <span style={{color:'#7a6030'}}>{icon} {role}</span>
+                    <span style={{color:'#9a7010',fontWeight:'bold',fontSize:'.68rem'}}>{who}</span>
+                  </div>
+                ))}
+              </div>
+
+              <div style={{height:'1px',background:'rgba(200,170,60,.2)',margin:'14px 0'}}/>
+
+              <div style={{color:'#9a8050',fontSize:'.58rem',lineHeight:1.8}}>
+                <div style={{letterSpacing:'.1em',marginBottom:'4px'}}>Inouy Créations / La Créatrice Lunaire</div>
+                <div style={{color:'#b0a070',fontSize:'.55rem'}}>Tous droits réservés © 2025</div>
+              </div>
+            </div>
+
+            <button onClick={()=>setScreen('splash')} style={EBtn}>← Accueil</button>
+          </div>
+        </div>
+      )}
+
+      {/* ── TUTORIEL ───────────────────────────────────────────── */}
+      {showTutorial&&(
+        <div style={{...OV,zIndex:300,background:'rgba(8,6,3,.95)',cursor:'pointer'}} onClick={()=>{
+          sfx('click');
+          if(tutStep>=TUTORIAL_STEPS.length-1){ setShowTutorial(false); }
+          else setTutStep(t=>t+1);
+        }}>
+          <div style={{maxWidth:'360px',padding:'0 26px',textAlign:'center'}}>
+            {/* Progress */}
+            <div style={{display:'flex',gap:'4px',justifyContent:'center',marginBottom:'28px'}}>
+              {TUTORIAL_STEPS.map((_,i)=>(
+                <div key={i} style={{width:'18px',height:'2px',borderRadius:'1px',background:i<=tutStep?'#c8a840':'#2a2010',transition:'background .3s'}}/>
+              ))}
+            </div>
+            {/* Icon per step */}
+            <div style={{fontSize:'2rem',marginBottom:'14px',opacity:.7}}>
+              {['👁','♟','🟢','⏳','🎯','👁','💬','👑','✨'][tutStep]||'♟'}
+            </div>
+            <p style={{color:'#d4b870',fontSize:'clamp(.88rem,3.5vw,1.05rem)',lineHeight:1.9,fontStyle:'italic',animation:'fadeIn .5s ease'}}>
+              {TUTORIAL_STEPS[tutStep]?.msg}
+            </p>
+            <div style={{marginTop:'26px',color:'#3a2e10',fontSize:'.58rem',letterSpacing:'.28em',animation:'blink 1.5s infinite'}}>
+              {tutStep<TUTORIAL_STEPS.length-1?'TOUCHER POUR CONTINUER':'TOUCHER POUR FERMER'}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CINEMATIC */}
+      {cinematic&&(
+        <div style={{...OV,background:'rgba(8,6,3,.97)',cursor:'pointer',zIndex:200}} onClick={nextCinLine}>
+          <div style={{maxWidth:'360px',padding:'0 26px',textAlign:'center'}}>
+            <div style={{fontSize:'1.5rem',marginBottom:'16px',opacity:.4}}>♟</div>
+            <p style={{color:'#d4b870',fontSize:'clamp(.88rem,3.5vw,1.08rem)',lineHeight:1.95,fontStyle:'italic',letterSpacing:'.02em',animation:'fadeIn .6s ease'}}>
+              {cinematic.lines[cinLine]}
+            </p>
+            <div style={{marginTop:'24px',color:'#3a2e10',fontSize:'.58rem',letterSpacing:'.28em',animation:'blink 1.5s infinite'}}>TOUCHER POUR CONTINUER</div>
+          </div>
+        </div>
+      )}
+
+      {/* LEVEL SELECT */}
+      {phase==='level_select'&&screen==='level_select'&&!cinematic&&(
+        <div style={OV}>
+          <div style={{width:'100%',maxWidth:'400px',padding:'0 18px'}}>
+            <div style={{textAlign:'center',marginBottom:'14px'}}>
+              <h2 style={{color:'#8a6810',fontSize:'clamp(.9rem,3.5vw,1.2rem)',letterSpacing:'.4em',fontWeight:400,marginBottom:'3px'}}>CHOISIR UN NIVEAU</h2>
+              <p style={{color:'#9a8050',fontSize:'.62rem'}}>Complète un niveau pour débloquer le suivant</p>
+            </div>
+            <div style={{display:'flex',flexDirection:'column',gap:'7px',marginBottom:'14px'}}>
+              {Object.entries(LEVELS).map(([id,lvl])=>{
+                const lid=parseInt(id);
+                const unlocked=unlockedLevels.includes(lid);
+                const lvlBest=scores[lid]?.[0];
+                return(
+                  <div key={id} onClick={()=>selectLevel(lid)} style={{background:unlocked?'rgba(255,252,240,.9)':'rgba(240,235,225,.5)',border:`1px solid ${unlocked?lvl.color+'88':'rgba(180,160,120,.3)'}`,borderRadius:'4px',padding:'9px 13px',cursor:unlocked?'pointer':'not-allowed',opacity:unlocked?1:.55,display:'flex',alignItems:'center',gap:'11px',transition:'all .15s'}}>
+                    <div style={{fontSize:'1.3rem',minWidth:'26px',textAlign:'center'}}>{lvl.icon}</div>
+                    <div style={{flex:1}}>
+                      <div style={{display:'flex',alignItems:'center',gap:'6px',marginBottom:'1px'}}>
+                        <span style={{color:unlocked?lvl.color:'#9a8860',fontSize:'.73rem',fontWeight:'bold'}}>N{id} — {lvl.name}</span>
+                        {!unlocked&&<span style={{fontSize:'.6rem'}}>🔒</span>}
+                      </div>
+                      <div style={{color:'#7a6840',fontSize:'.6rem'}}>{lvl.subtitle}</div>
+                    </div>
+                    {lvlBest&&<div style={{textAlign:'right'}}>
+                      <div style={{color:'#c8a020',fontSize:'.7rem'}}>{Array(lvlBest.stars).fill('★').join('')}</div>
+                      <div style={{color:'#9a8050',fontSize:'.55rem'}}>{lvlBest.turns} tours</div>
+                    </div>}
+                  </div>
+                );
+              })}
+            </div>
+            <div style={{textAlign:'center'}}>
+              <button onClick={()=>setScreen('splash')} style={EBtn}>← Accueil</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* INTRO / PIECE SELECT */}
+      {phase==='intro'&&!cinematic&&(
+        <div style={OV}>
+          <div style={{textAlign:'center',maxWidth:'370px',padding:'0 20px'}}>
+            <div style={{fontSize:'2rem',marginBottom:'8px'}}>{LEVELS[level].icon}</div>
+            <h2 style={{color:'#8a6810',fontSize:'clamp(.85rem,3.2vw,1.2rem)',letterSpacing:'.3em',marginBottom:'6px',fontWeight:400}}>NIVEAU {level} — {LEVELS[level].name.toUpperCase()}</h2>
+            <p style={{color:'#6a5030',fontSize:'.8rem',lineHeight:1.8,marginBottom:'14px'}}>{LEVELS[level].desc}</p>
+            <p style={{color:'#9a8050',fontSize:'.62rem',letterSpacing:'.18em',marginBottom:'8px'}}>CHOISIR TA PIÈCE</p>
+            <div style={{display:'flex',gap:'7px',marginBottom:'14px'}}>
+              {Object.entries(PIECES_INFO).map(([type,info])=>(
+                <div key={type} onClick={()=>setChosenPiece(type)} style={{flex:1,padding:'9px 5px',background:chosenPiece===type?'rgba(255,252,235,.95)':'rgba(255,250,235,.5)',border:`1px solid ${chosenPiece===type?info.col+'cc':'rgba(200,170,80,.3)'}`,borderRadius:'4px',cursor:'pointer',transition:'all .2s',boxShadow:chosenPiece===type?`0 2px 10px ${info.col}35`:'none'}}>
+                  <div style={{fontSize:'1.3rem',marginBottom:'3px',filter:chosenPiece===type?`drop-shadow(0 0 6px ${info.col})`:'none'}}>{info.sym}</div>
+                  <div style={{color:chosenPiece===type?info.col:'#9a8050',fontSize:'.65rem',fontWeight:'bold',marginBottom:'2px'}}>{info.label}</div>
+                  <div style={{color:'#7a6040',fontSize:'.56rem',lineHeight:1.4}}>{info.desc}</div>
+                  {info.suspBonus>0&&<div style={{color:'#a03020',fontSize:'.54rem',marginTop:'2px'}}>+{info.suspBonus} susp hors-tour</div>}
+                </div>
+              ))}
+            </div>
+            <div style={{display:'flex',gap:'8px',justifyContent:'center'}}>
+              <button onClick={()=>{ resetToLevelSelect(); setScreen('splash'); }} style={{...EBtn,fontSize:'.68rem',padding:'8px 14px'}}>← Accueil</button>
+              <button onClick={()=>startLevel(chosenPiece)} style={SBtn} onMouseOver={e=>e.currentTarget.style.opacity='.82'} onMouseOut={e=>e.currentTarget.style.opacity='1'}>
+                JOUER — {PIECES_INFO[chosenPiece].label.toUpperCase()}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* COMBAT */}
+      {phase==='combat'&&combat&&!cinematic&&(
+        <div style={OV}>
+          <div style={{textAlign:'center',maxWidth:'300px',padding:'0 18px'}}>
+            <div style={{fontSize:'2.2rem',marginBottom:'6px',animation:'shake .4s ease'}}>⚔️</div>
+            <h3 style={{color:'#c02020',fontSize:'.9rem',letterSpacing:'.2em',marginBottom:'4px',fontWeight:400}}>ATTAQUE !</h3>
+            <p style={{color:'#6a5030',fontSize:'.76rem',marginBottom:'12px',lineHeight:1.7}}><strong style={{color:'#a01818'}}>{NAMES[combat.attacker.type]} Rouge</strong> bondit.<br/>Défense : <strong style={{color:suspCol}}>{Math.round(defendChance(suspicion)*100)}%</strong></p>
+            <div style={{display:'flex',flexDirection:'column',gap:'6px'}}>
+              {[['defend',`🛡️ DÉFENDRE`,`${Math.round(defendChance(suspicion)*100)}%`,'rgba(228,244,232,.9)','#2a7038'],['dodge','💨 ESQUIVER','Case libre','rgba(228,236,250,.9)','#2048a0'],['counter','⚡ CONTRE-ATTAQUER','+35 susp','rgba(250,230,228,.9)','#b02020']].map(([a,l,h,bg,col])=>(
+                <button key={a} onClick={()=>handleCombat(a)} style={{background:bg,border:`1px solid ${col}35`,color:'#2a1a08',padding:'9px 12px',cursor:'pointer',fontSize:'.74rem',letterSpacing:'.06em',fontFamily:'inherit',display:'flex',justifyContent:'space-between',alignItems:'center',transition:'border-color .15s'}} onMouseOver={e=>e.currentTarget.style.borderColor=col} onMouseOut={e=>e.currentTarget.style.borderColor=`${col}35`}>
+                  <span>{l}</span><span style={{fontSize:'.6rem',color:'#9a8050'}}>{h}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* WIN */}
+      {phase==='win'&&!cinematic&&(()=>{
+        const disc=suspicion<20?'👻 Fantôme':suspicion<40?'🥷 Discrète':suspicion<60?'🤨 Repérée':suspicion<80?'🎯 Ciblée':'🔥 Survécue';
+        const stars=suspicion<20?5:suspicion<40?4:suspicion<60?3:suspicion<80?2:1;
+        return(
+          <div style={OV}><div style={{textAlign:'center',maxWidth:'330px',padding:'0 18px'}}>
+            <div style={{fontSize:'2.5rem',marginBottom:'6px',filter:'drop-shadow(0 0 16px rgba(180,140,20,.7))'}}>♔</div>
+            <h2 style={{color:'#8a6810',fontSize:'clamp(.9rem,4vw,1.45rem)',letterSpacing:'.45em',marginBottom:'4px',fontWeight:400}}>VICTOIRE</h2>
+            <div style={{color:'#c8a020',fontSize:'1rem',marginBottom:'10px'}}>{Array(stars).fill('★').join('')}{Array(5-stars).fill('☆').join('')}</div>
+            <div style={{background:'rgba(255,250,235,.9)',border:'1px solid rgba(200,170,60,.28)',borderRadius:'4px',padding:'10px 14px',marginBottom:'12px',textAlign:'left'}}>
+              {[['🏅 Niveau',`${level} — ${LEVELS[level].name}`],['🗓️ Tours',turn],['🎯 Suspicion',`${suspicion}%`],['⚔️ Captures',captures],['🎭 Profil',disc],['🔮 Fragments',`${fragments.length}`]].filter(([k])=>level>=3||!k.includes('Fragment')).map(([k,v])=>(
+                <div key={k} style={{display:'flex',justifyContent:'space-between',color:'#7a6030',fontSize:'.72rem',lineHeight:1.9,borderBottom:'1px solid rgba(200,170,60,.18)'}}><span>{k}</span><span style={{color:'#9a7010',fontWeight:'bold'}}>{v}</span></div>
+              ))}
+            </div>
+            <div style={{display:'flex',gap:'8px',justifyContent:'center',flexWrap:'wrap'}}>
+              <button onClick={()=>{resetToLevelSelect();setScreen('splash');}} style={EBtn}>← Accueil</button>
+              <button onClick={()=>{resetToLevelSelect();setTimeout(()=>setScreen('level_select'),50);setPhase('level_select');}} style={{...EBtn,color:'#5a7a30',borderColor:'#5a7a30'}}>Niveaux</button>
+              {level<5&&unlockedLevels.includes(level+1)&&<button onClick={()=>{resetToLevelSelect();setTimeout(()=>selectLevel(level+1),50);}} style={SBtn}>N{level+1} →</button>}
+            </div>
+          </div></div>
+        );
+      })()}
+
+      {/* LOSE */}
+      {phase==='lose'&&!cinematic&&(
+        <div style={OV}><div style={{textAlign:'center',maxWidth:'320px',padding:'0 18px'}}>
+          <div style={{fontSize:'2.5rem',marginBottom:'6px',filter:'drop-shadow(0 0 14px rgba(180,40,30,.4))'}}>♟</div>
+          <h2 style={{color:'#c02020',fontSize:'clamp(.9rem,4vw,1.45rem)',letterSpacing:'.45em',marginBottom:'10px',fontWeight:400}}>ÉCHEC</h2>
+          <div style={{background:'rgba(255,244,240,.9)',border:'1px solid rgba(200,100,80,.22)',borderRadius:'4px',padding:'10px 14px',marginBottom:'12px',textAlign:'left'}}>
+            {[['🏅 Niveau',`${level} — ${LEVELS[level].name}`],['🗓️ Tours survécus',turn],['🎯 Suspicion',`${suspicion}%`],['⚔️ Captures',captures]].map(([k,v])=>(
+              <div key={k} style={{display:'flex',justifyContent:'space-between',color:'#8a5040',fontSize:'.72rem',lineHeight:1.9,borderBottom:'1px solid rgba(200,100,80,.18)'}}><span>{k}</span><span style={{color:'#a03020',fontWeight:'bold'}}>{v}</span></div>
+            ))}
+          </div>
+          <div style={{display:'flex',gap:'8px',justifyContent:'center'}}>
+            <button onClick={()=>{resetToLevelSelect();setScreen('splash');}} style={EBtn}>← Accueil</button>
+            <button onClick={()=>{resetToLevelSelect();setTimeout(()=>selectLevel(level),50);}} style={SBtn}>Réessayer</button>
+          </div>
+        </div></div>
+      )}
+
+      <style>{`
+        @keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-8px)}}
+        @keyframes glow{0%,100%{opacity:1}50%{opacity:.55}}
+        @keyframes ring{0%,100%{opacity:.32;transform:scale(1)}50%{opacity:.72;transform:scale(1.06)}}
+        @keyframes shake{0%,100%{transform:translateX(0)}25%{transform:translateX(-7px)}75%{transform:translateX(7px)}}
+        @keyframes blink{0%,100%{opacity:.25}50%{opacity:1}}
+        @keyframes flashIn{0%{opacity:1}100%{opacity:0}}
+        @keyframes fadeIn{0%{opacity:0;transform:translateY(8px)}100%{opacity:1;transform:translateY(0)}}
+        @keyframes fadeSlide{0%{opacity:0;transform:translateX(10px)}100%{opacity:1;transform:translateX(0)}}
+        ::-webkit-scrollbar{width:2px}
+        ::-webkit-scrollbar-thumb{background:#c8a840}
+      `}</style>
+    </div>
+  );
+}
+
+const OV={position:'fixed',inset:0,background:'rgba(245,240,225,.97)',display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',zIndex:100,backdropFilter:'blur(4px)'};
+const SBtn={background:'linear-gradient(135deg,#b08820,#d4aa30)',color:'#fff8e8',border:'none',padding:'10px 24px',fontSize:'.75rem',letterSpacing:'.3em',cursor:'pointer',textTransform:'uppercase',fontFamily:'"Palatino Linotype",serif',boxShadow:'0 3px 12px rgba(180,140,20,.25)'};
+const EBtn={background:'transparent',border:'1px solid #c8a830',color:'#8a6810',padding:'10px 16px',cursor:'pointer',fontSize:'.72rem',letterSpacing:'.28em',fontFamily:'"Palatino Linotype",serif',textTransform:'uppercase'};
+
+
+const root = ReactDOM.createRoot(document.getElementById("root"));
+root.render(<App />);
+</script>
+
+<script>
+if ("serviceWorker" in navigator) {
+ navigator.serviceWorker.register("service-worker.js");
+}
+</script>
+
+</body>
+</html>
